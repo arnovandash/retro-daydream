@@ -1,0 +1,40 @@
+# Gradle / Android
+.gradle/
+build/
+**/build/
+.cxx/
+**/.cxx/
+local.properties
+*.apk
+*.aab
+
+# CMake / Native
+cmake-build-*/
+CMakeFiles/
+CMakeCache.txt
+compile_commands.json
+
+# IDE / OS
+.idea/
+*.iml
+.vscode/
+.DS_Store
+
+# ROMs / BIOS / User Media
+*.rom
+*.nes
+*.sfc
+*.smc
+*.md
+*.gen
+*.bin
+*.cue
+*.chd
+*.iso
+*.pbp
+
+# Third-party SDKs (fetched via scripts/)
+third_party/gvr/
+third_party/libretro/
+platform/android_gvr/app/src/main/jniLibs/
+
