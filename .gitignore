@@ -26,6 +26,8 @@ compile_commands.json
 *.sfc
 *.smc
 *.md
+!README.md
+!docs/**/*.md
 *.gen
 *.bin
 *.cue
