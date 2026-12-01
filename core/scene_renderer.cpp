@@ -30,12 +30,13 @@ in vec2 vUv;
 uniform sampler2D uTex;
 uniform float uTime;
 uniform float uScanlines;
+uniform float uCurvature;
 out vec4 fragColor;
 
 void main() {
     vec2 centered = vUv * 2.0 - 1.0;
     float r2 = dot(centered, centered);
-    vec2 uv = centered * (1.0 + 0.045 * r2) * 0.5 + 0.5;
+    vec2 uv = centered * (1.0 + 0.045 * uCurvature * r2) * 0.5 + 0.5;
 
     if (uv.x < 0.0 || uv.x > 1.0 || uv.y < 0.0 || uv.y > 1.0) {
         fragColor = vec4(0.02, 0.02, 0.025, 1.0);
@@ -45,9 +46,19 @@ void main() {
     vec3 col = texture(uTex, uv).rgb;
     float scan = mix(1.0, 0.88 + 0.12 * sin(uv.y * 240.0 * 3.14159265 * 2.0), uScanlines);
     float mask = mix(1.0, 0.95 + 0.05 * sin(uv.x * 320.0 * 3.14159265 * 2.0), uScanlines);
-    float vig = clamp(1.0 - 0.18 * r2, 0.0, 1.0);
-    float flicker = 0.99 + 0.01 * sin(uTime * 12.0);
+    float vig = mix(1.0, clamp(1.0 - 0.18 * r2, 0.0, 1.0), uCurvature);
+    float flicker = mix(1.0, 0.99 + 0.01 * sin(uTime * 12.0), uCurvature);
     fragColor = vec4(col * scan * mask * vig * flicker, 1.0);
+}
+)";
+
+const char* kUiFragSrc = R"(#version 300 es
+precision mediump float;
+in vec2 vUv;
+uniform sampler2D uTex;
+out vec4 fragColor;
+void main() {
+    fragColor = texture(uTex, vUv);
 }
 )";
 
@@ -159,10 +170,13 @@ void SceneRenderer::destroy() {
     auto delBuf = [](unsigned int& b) { if (b) { glDeleteBuffers(1, &b); b = 0; } };
 
     delProg(crtProg_);
+    delProg(uiProg_);
     delProg(solidProg_);
     delProg(floorProg_);
 
     delVao(crtVao_); delBuf(crtVbo_); delBuf(crtIbo_);
+    delVao(projectorVao_); delBuf(projectorVbo_);
+    delVao(uiQuadVao_); delBuf(uiQuadVbo_);
     delVao(bezelVao_); delBuf(bezelVbo_); delBuf(bezelIbo_);
     delVao(floorVao_); delBuf(floorVbo_);
     delVao(roomVao_); delBuf(roomVbo_);
@@ -177,14 +191,19 @@ void SceneRenderer::destroy() {
 
 bool SceneRenderer::buildShaders() {
     crtProg_ = linkProgram(kCrtVertSrc, kCrtFragSrc);
+    uiProg_ = linkProgram(kCrtVertSrc, kUiFragSrc);
     solidProg_ = linkProgram(kSolidVertSrc, kSolidFragSrc);
     floorProg_ = linkProgram(kFloorVertSrc, kFloorFragSrc);
-    if (!crtProg_ || !solidProg_ || !floorProg_) return false;
+    if (!crtProg_ || !uiProg_ || !solidProg_ || !floorProg_) return false;
 
     crtMvpLoc_ = glGetUniformLocation(crtProg_, "uMvp");
     crtTexLoc_ = glGetUniformLocation(crtProg_, "uTex");
     crtTimeLoc_ = glGetUniformLocation(crtProg_, "uTime");
     crtScanlinesLoc_ = glGetUniformLocation(crtProg_, "uScanlines");
+    crtCurvatureLoc_ = glGetUniformLocation(crtProg_, "uCurvature");
+
+    uiMvpLoc_ = glGetUniformLocation(uiProg_, "uMvp");
+    uiTexLoc_ = glGetUniformLocation(uiProg_, "uTex");
 
     solidMvpLoc_ = glGetUniformLocation(solidProg_, "uMvp");
     solidColorLoc_ = glGetUniformLocation(solidProg_, "uColor");
@@ -317,6 +336,44 @@ void SceneRenderer::buildMeshes() {
     glEnableVertexAttribArray(0);
     glVertexAttribPointer(0, 3, GL_FLOAT, GL_FALSE, 3 * sizeof(float), nullptr);
 
+    // 7. Flat 4:3 projector quad (1.6m x 1.2m).
+    const VertUv projVerts[] = {
+        {-0.8f, -0.6f, 0.0f, 0.0f, 1.0f},
+        { 0.8f, -0.6f, 0.0f, 1.0f, 1.0f},
+        { 0.8f,  0.6f, 0.0f, 1.0f, 0.0f},
+        {-0.8f, -0.6f, 0.0f, 0.0f, 1.0f},
+        { 0.8f,  0.6f, 0.0f, 1.0f, 0.0f},
+        {-0.8f,  0.6f, 0.0f, 0.0f, 0.0f},
+    };
+    glGenVertexArrays(1, &projectorVao_);
+    glGenBuffers(1, &projectorVbo_);
+    glBindVertexArray(projectorVao_);
+    glBindBuffer(GL_ARRAY_BUFFER, projectorVbo_);
+    glBufferData(GL_ARRAY_BUFFER, sizeof(projVerts), projVerts, GL_STATIC_DRAW);
+    glEnableVertexAttribArray(0);
+    glVertexAttribPointer(0, 3, GL_FLOAT, GL_FALSE, sizeof(VertUv), nullptr);
+    glEnableVertexAttribArray(1);
+    glVertexAttribPointer(1, 2, GL_FLOAT, GL_FALSE, sizeof(VertUv), reinterpret_cast<void*>(3 * sizeof(float)));
+
+    // 8. Unit UI quad (-0.5..0.5) for ImGui FBO (OpenGL FBO UV y=0 is bottom).
+    const VertUv uiVerts[] = {
+        {-0.5f, -0.5f, 0.0f, 0.0f, 0.0f},
+        { 0.5f, -0.5f, 0.0f, 1.0f, 0.0f},
+        { 0.5f,  0.5f, 0.0f, 1.0f, 1.0f},
+        {-0.5f, -0.5f, 0.0f, 0.0f, 0.0f},
+        { 0.5f,  0.5f, 0.0f, 1.0f, 1.0f},
+        {-0.5f,  0.5f, 0.0f, 0.0f, 1.0f},
+    };
+    glGenVertexArrays(1, &uiQuadVao_);
+    glGenBuffers(1, &uiQuadVbo_);
+    glBindVertexArray(uiQuadVao_);
+    glBindBuffer(GL_ARRAY_BUFFER, uiQuadVbo_);
+    glBufferData(GL_ARRAY_BUFFER, sizeof(uiVerts), uiVerts, GL_STATIC_DRAW);
+    glEnableVertexAttribArray(0);
+    glVertexAttribPointer(0, 3, GL_FLOAT, GL_FALSE, sizeof(VertUv), nullptr);
+    glEnableVertexAttribArray(1);
+    glVertexAttribPointer(1, 2, GL_FLOAT, GL_FALSE, sizeof(VertUv), reinterpret_cast<void*>(3 * sizeof(float)));
+
     glBindVertexArray(0);
 }
 
@@ -425,28 +482,48 @@ void SceneRenderer::renderEye(const Mat4& viewProj, const AppState& state, float
         glDrawArrays(GL_TRIANGLES, 0, 18);
     }
 
-    Mat4 tvModel = Mat4::translation(state.tvCenter.x, state.tvCenter.y, state.tvCenter.z);
-    Mat4 tvMvp = multiply(viewProj, tvModel);
+    if (state.screenMode != ScreenMode::NONE) {
+        Mat4 tvModel = multiply(
+            Mat4::translation(state.tvCenter.x, state.tvCenter.y, state.tvCenter.z),
+            Mat4::scale(state.tvScale, state.tvScale, state.tvScale));
+        Mat4 tvMvp = multiply(viewProj, tvModel);
 
-    glUseProgram(solidProg_);
-    glUniformMatrix4fv(solidMvpLoc_, 1, GL_FALSE, tvMvp.m);
-    glUniform4f(solidColorLoc_, 0.07f, 0.075f, 0.085f, 1.0f);
-    glBindVertexArray(bezelVao_);
-    glDrawElements(GL_TRIANGLES, bezelIndexCount_, GL_UNSIGNED_SHORT, nullptr);
+        if (state.screenMode == ScreenMode::CRT_TV) {
+            glUseProgram(solidProg_);
+            glUniformMatrix4fv(solidMvpLoc_, 1, GL_FALSE, tvMvp.m);
+            glUniform4f(solidColorLoc_, 0.07f, 0.075f, 0.085f, 1.0f);
+            glBindVertexArray(bezelVao_);
+            glDrawElements(GL_TRIANGLES, bezelIndexCount_, GL_UNSIGNED_SHORT, nullptr);
 
-    glUseProgram(crtProg_);
-    glUniformMatrix4fv(crtMvpLoc_, 1, GL_FALSE, tvMvp.m);
-    glUniform1f(crtTimeLoc_, timeSeconds);
-    glUniform1f(crtScanlinesLoc_, state.crtScanlines ? 1.0f : 0.0f);
-    glActiveTexture(GL_TEXTURE0);
-    glBindTexture(GL_TEXTURE_2D, testTex_);
-    glUniform1i(crtTexLoc_, 0);
-    glBindVertexArray(crtVao_);
-    glDrawElements(GL_TRIANGLES, crtIndexCount_, GL_UNSIGNED_SHORT, nullptr);
+            glUseProgram(crtProg_);
+            glUniformMatrix4fv(crtMvpLoc_, 1, GL_FALSE, tvMvp.m);
+            glUniform1f(crtTimeLoc_, timeSeconds);
+            glUniform1f(crtScanlinesLoc_, state.crtScanlines ? 1.0f : 0.0f);
+            glUniform1f(crtCurvatureLoc_, 1.0f);
+            glActiveTexture(GL_TEXTURE0);
+            glBindTexture(GL_TEXTURE_2D, testTex_);
+            glUniform1i(crtTexLoc_, 0);
+            glBindVertexArray(crtVao_);
+            glDrawElements(GL_TRIANGLES, crtIndexCount_, GL_UNSIGNED_SHORT, nullptr);
+        } else {
+            glUseProgram(crtProg_);
+            glUniformMatrix4fv(crtMvpLoc_, 1, GL_FALSE, tvMvp.m);
+            glUniform1f(crtTimeLoc_, timeSeconds);
+            glUniform1f(crtScanlinesLoc_, 0.0f);
+            glUniform1f(crtCurvatureLoc_, 0.0f);
+            glActiveTexture(GL_TEXTURE0);
+            glBindTexture(GL_TEXTURE_2D, testTex_);
+            glUniform1i(crtTexLoc_, 0);
+            glBindVertexArray(projectorVao_);
+            glDrawArrays(GL_TRIANGLES, 0, 6);
+        }
+    }
 
     if (state.controllerConnected) {
-        Vec3 endPt = state.hitTv
-            ? state.hitPoint
+        bool hasHit = (state.menuOpen && state.hitMenu) || (!state.menuOpen && state.hitTv);
+        Vec3 hitPos = (state.menuOpen && state.hitMenu) ? state.menuHitPoint : state.hitPoint;
+        Vec3 endPt = hasHit
+            ? hitPos
             : (state.controllerRay.origin + state.controllerRay.dir * 4.5f);
 
         float lineVerts[6] = {
@@ -456,7 +533,9 @@ void SceneRenderer::renderEye(const Mat4& viewProj, const AppState& state, float
 
         glUseProgram(solidProg_);
         glUniformMatrix4fv(solidMvpLoc_, 1, GL_FALSE, viewProj.m);
-        if (state.triggerPulse > 0.0f) {
+        if (state.grabbing) {
+            glUniform4f(solidColorLoc_, 1.0f, 0.65f, 0.15f, 0.95f);
+        } else if (state.triggerPulse > 0.0f) {
             glUniform4f(solidColorLoc_, 0.3f, 1.0f, 0.45f, 0.95f);
         } else {
             glUniform4f(solidColorLoc_, 0.35f, 0.75f, 1.0f, 0.75f);
@@ -467,14 +546,17 @@ void SceneRenderer::renderEye(const Mat4& viewProj, const AppState& state, float
         glLineWidth(3.0f);
         glDrawArrays(GL_LINES, 0, 2);
 
-        if (state.hitTv) {
-            float sz = state.triggerPulse > 0.0f ? 0.032f : 0.018f;
+        if (hasHit) {
+            float sz = (state.triggerPulse > 0.0f || state.grabbing) ? 0.028f : 0.015f;
+            float zOffset = (state.menuOpen && state.hitMenu) ? 0.015f : (0.065f * state.tvScale);
             Mat4 retModel = multiply(
-                Mat4::translation(state.hitPoint.x, state.hitPoint.y, state.hitPoint.z + 0.065f),
+                Mat4::translation(hitPos.x, hitPos.y, hitPos.z + zOffset),
                 Mat4::scale(sz, sz, 1.0f));
             Mat4 retMvp = multiply(viewProj, retModel);
             glUniformMatrix4fv(solidMvpLoc_, 1, GL_FALSE, retMvp.m);
-            if (state.triggerPulse > 0.0f) {
+            if (state.grabbing) {
+                glUniform4f(solidColorLoc_, 1.0f, 0.65f, 0.15f, 1.0f);
+            } else if (state.triggerPulse > 0.0f) {
                 glUniform4f(solidColorLoc_, 1.0f, 0.95f, 0.25f, 1.0f);
             } else {
                 glUniform4f(solidColorLoc_, 0.2f, 0.9f, 1.0f, 0.95f);
@@ -484,6 +566,23 @@ void SceneRenderer::renderEye(const Mat4& viewProj, const AppState& state, float
         }
     }
 
+    glBindVertexArray(0);
+}
+
+void SceneRenderer::renderMenuQuad(const Mat4& viewProj, const AppState& state, unsigned int menuTexId) {
+    if (!state.menuOpen || !menuTexId || !uiProg_) return;
+    Mat4 model = multiply(
+        Mat4::translation(state.menuCenter.x, state.menuCenter.y, state.menuCenter.z),
+        Mat4::scale(state.menuWidth, state.menuHeight, 1.0f));
+    Mat4 mvp = multiply(viewProj, model);
+
+    glUseProgram(uiProg_);
+    glUniformMatrix4fv(uiMvpLoc_, 1, GL_FALSE, mvp.m);
+    glActiveTexture(GL_TEXTURE0);
+    glBindTexture(GL_TEXTURE_2D, menuTexId);
+    glUniform1i(uiTexLoc_, 0);
+    glBindVertexArray(uiQuadVao_);
+    glDrawArrays(GL_TRIANGLES, 0, 6);
     glBindVertexArray(0);
 }
 

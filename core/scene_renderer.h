@@ -19,6 +19,7 @@ public:
     void clearFrame(EnvMode mode);
     void updateVideoFrame(const uint8_t* rgba, int width, int height);
     void renderEye(const Mat4& viewProj, const AppState& state, float timeSeconds);
+    void renderMenuQuad(const Mat4& viewProj, const AppState& state, unsigned int menuTexId);
 
 private:
     bool buildShaders();
@@ -30,6 +31,11 @@ private:
     int crtTexLoc_ = -1;
     int crtTimeLoc_ = -1;
     int crtScanlinesLoc_ = -1;
+    int crtCurvatureLoc_ = -1;
+
+    unsigned int uiProg_ = 0;
+    int uiMvpLoc_ = -1;
+    int uiTexLoc_ = -1;
 
     unsigned int solidProg_ = 0;
     int solidMvpLoc_ = -1;
@@ -41,6 +47,9 @@ private:
 
     unsigned int crtVao_ = 0, crtVbo_ = 0, crtIbo_ = 0;
     int crtIndexCount_ = 0;
+
+    unsigned int projectorVao_ = 0, projectorVbo_ = 0;
+    unsigned int uiQuadVao_ = 0, uiQuadVbo_ = 0;
 
     unsigned int bezelVao_ = 0, bezelVbo_ = 0, bezelIbo_ = 0;
     int bezelIndexCount_ = 0;

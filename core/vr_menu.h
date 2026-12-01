@@ -1,0 +1,66 @@
+#pragma once
+
+#include <cstdint>
+#include <string>
+#include <vector>
+
+#include "app_state.h"
+
+namespace retro {
+
+struct MenuRomItem {
+    std::string label;
+    std::string systemTag;
+};
+
+struct MenuActions {
+    int loadRomIdx = -1;
+    bool rescanRoms = false;
+    int saveSlot = -1;
+    int loadSlot = -1;
+    bool resetGame = false;
+    bool closeMenu = false;
+    bool envModeChanged = false;
+    bool recenterTv = false;
+};
+
+class VrMenu {
+public:
+    static constexpr int kWidth = 800;
+    static constexpr int kHeight = 600;
+
+    VrMenu() = default;
+    ~VrMenu();
+
+    VrMenu(const VrMenu&) = delete;
+    VrMenu& operator=(const VrMenu&) = delete;
+
+    bool init();
+    void destroy();
+
+    void setStatus(const std::string& msg);
+
+    MenuActions renderToTexture(
+        AppState& state,
+        const std::vector<MenuRomItem>& roms,
+        int activeRomIdx,
+        uint32_t gamepadMask,
+        bool pointerActive,
+        float pointerU,
+        float pointerV,
+        bool pointerDown,
+        bool isGrabbing,
+        float dt);
+
+    unsigned int textureId() const { return tex_; }
+
+private:
+    bool initialized_ = false;
+    unsigned int fbo_ = 0;
+    unsigned int tex_ = 0;
+
+    std::string statusMsg_ = "Ready";
+    float statusTimer_ = 0.0f;
+};
+
+}  // namespace retro

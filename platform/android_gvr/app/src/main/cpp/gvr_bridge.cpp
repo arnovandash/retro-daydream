@@ -4,6 +4,7 @@
 #include <jni.h>
 
 #include <algorithm>
+#include <atomic>
 #include <chrono>
 #include <cctype>
 #include <memory>
@@ -18,6 +19,7 @@
 #include "vr/gvr/capi/include/gvr.h"
 #include "vr/gvr/capi/include/gvr_beta.h"
 #include "vr/gvr/capi/include/gvr_controller.h"
+#include "vr_menu.h"
 
 #define LOGI(...) __android_log_print(ANDROID_LOG_INFO, "RetroDaydream", __VA_ARGS__)
 #define LOGE(...) __android_log_print(ANDROID_LOG_ERROR, "RetroDaydream", __VA_ARGS__)
@@ -27,9 +29,12 @@ namespace {
 constexpr float kZNear = 0.05f;
 constexpr float kZFar = 30.0f;
 constexpr uint64_t kPredictionTimeNanos = 50000000;  // 50 ms
+constexpr uint32_t kMenuComboMask = (1u << 3) | (1u << 10) | (1u << 11);  // Start + L1 + R1
 
 struct RomEntry {
     std::string romPath;
+    std::string fileName;
+    std::string systemTag;
     std::string coreSoName;
 };
 
@@ -46,6 +51,7 @@ bool hasExt(const std::string& path, const std::vector<std::string>& exts) {
 
 void scanFolder(const std::string& dir,
                 const std::vector<std::string>& exts,
+                const std::string& systemTag,
                 const std::string& coreSoName,
                 std::vector<RomEntry>& out) {
     DIR* d = opendir(dir.c_str());
@@ -56,13 +62,13 @@ void scanFolder(const std::string& dir,
         if (ent->d_name[0] == '.') continue;
         std::string name(ent->d_name);
         if (hasExt(name, exts)) {
-            found.push_back(dir + "/" + name);
+            found.push_back(name);
         }
     }
     closedir(d);
     std::sort(found.begin(), found.end());
-    for (auto& p : found) {
-        out.push_back({std::move(p), coreSoName});
+    for (const auto& name : found) {
+        out.push_back({dir + "/" + name, name, systemTag, coreSoName});
     }
 }
 
@@ -112,6 +118,7 @@ public:
 
         audio_.init();
         libretro_.setDirectories("/sdcard/RetroDaydream/bios", "/sdcard/RetroDaydream/saves");
+        libretro_.setStatesDirectory("/sdcard/RetroDaydream/states");
         libretro_.setAudioCallback([this](const int16_t* samples, size_t frames, double rate) {
             audio_.pushSamples(samples, frames, rate);
         });
@@ -120,6 +127,7 @@ public:
         if (!roms_.empty()) {
             loadRomIndex(0);
         } else {
+            state_.menuOpen = true;
             LOGI("No ROMs found in /sdcard/RetroDaydream/roms/*");
         }
     }
@@ -127,19 +135,23 @@ public:
     ~RetroDaydreamApp() {
         libretro_.unload();
         audio_.destroy();
+        vrMenu_.destroy();
         if (seeThroughConfig_) {
             gvr_beta_see_through_config_destroy(&seeThroughConfig_);
         }
     }
 
     void setGamepadMask(uint32_t mask) {
-        libretro_.setJoypadMask(mask);
+        gamepadMask_.store(mask, std::memory_order_relaxed);
     }
 
     void onSurfaceCreated() {
         gvrApi_->InitializeGl();
         if (!renderer_.init()) {
             LOGE("SceneRenderer::init failed!");
+        }
+        if (!vrMenu_.init()) {
+            LOGE("VrMenu::init failed!");
         }
 
         gvr::Sizei maxSize = gvrApi_->GetMaximumEffectiveRenderTargetSize();
@@ -209,7 +221,34 @@ public:
         targetTime.monotonic_system_time_nanos += kPredictionTimeNanos;
         gvr::Mat4f headPose = gvrApi_->GetHeadSpaceFromStartSpaceRotation(targetTime);
 
-        updateController(headPose);
+        uint32_t gpMask = gamepadMask_.load(std::memory_order_relaxed);
+        bool comboHeld = (gpMask & kMenuComboMask) == kMenuComboMask;
+        if (comboHeld && !prevMenuComboHeld_) {
+            state_.menuOpen = !state_.menuOpen;
+            LOGI("Menu toggled via gamepad combo -> %d", state_.menuOpen ? 1 : 0);
+        }
+        prevMenuComboHeld_ = comboHeld;
+
+        bool pointerDown = false;
+        updateController(headPose, pointerDown);
+
+        if (state_.menuOpen) {
+            libretro_.setJoypadMask(0);
+            auto actions = vrMenu_.renderToTexture(
+                state_,
+                menuRoms_,
+                roms_.empty() ? -1 : static_cast<int>(currentRomIdx_),
+                gpMask,
+                state_.controllerConnected && state_.hitMenu,
+                state_.menuHitU,
+                state_.menuHitV,
+                pointerDown,
+                state_.grabbing,
+                dt);
+            handleMenuActions(actions);
+        } else {
+            libretro_.setJoypadMask(gpMask);
+        }
 
         viewportList_->SetToRecommendedBufferViewports();
         viewportList_->GetBufferViewport(0, viewportLeft_.get());
@@ -230,10 +269,16 @@ public:
 private:
     void scanRoms() {
         roms_.clear();
-        scanFolder("/sdcard/RetroDaydream/roms/snes", {".zip", ".sfc", ".smc"}, "libretro_snes9x.so", roms_);
-        scanFolder("/sdcard/RetroDaydream/roms/genesis", {".zip", ".md", ".gen", ".bin"}, "libretro_genesis_plus_gx.so", roms_);
-        scanFolder("/sdcard/RetroDaydream/roms/nes", {".zip", ".nes"}, "libretro_fceumm.so", roms_);
-        scanFolder("/sdcard/RetroDaydream/roms/ps1", {".chd", ".cue", ".m3u"}, "libretro_pcsx_rearmed.so", roms_);
+        menuRoms_.clear();
+        scanFolder("/sdcard/RetroDaydream/roms/snes", {".zip", ".sfc", ".smc"}, "SNES", "libretro_snes9x.so", roms_);
+        scanFolder("/sdcard/RetroDaydream/roms/genesis", {".zip", ".md", ".gen", ".bin"}, "GEN", "libretro_genesis_plus_gx.so", roms_);
+        scanFolder("/sdcard/RetroDaydream/roms/segacd", {".chd", ".cue", ".m3u"}, "SCD", "libretro_genesis_plus_gx.so", roms_);
+        scanFolder("/sdcard/RetroDaydream/roms/nes", {".zip", ".nes"}, "NES", "libretro_fceumm.so", roms_);
+        scanFolder("/sdcard/RetroDaydream/roms/ps1", {".chd", ".cue", ".m3u"}, "PS1", "libretro_pcsx_rearmed.so", roms_);
+        scanFolder("/sdcard/RetroDaydream/roms/ps1_lightgun", {".chd", ".cue", ".m3u"}, "PS1-LG", "libretro_pcsx_rearmed.so", roms_);
+        for (const auto& r : roms_) {
+            menuRoms_.push_back({r.fileName, r.systemTag});
+        }
         LOGI("Scanned %zu ROM(s)", roms_.size());
     }
 
@@ -243,8 +288,46 @@ private:
         const auto& entry = roms_[currentRomIdx_];
         std::string corePath = nativeLibDir_ + "/" + entry.coreSoName;
         audio_.clear();
-        if (!libretro_.loadGame(corePath, entry.romPath)) {
+        if (libretro_.loadGame(corePath, entry.romPath)) {
+            vrMenu_.setStatus("Loaded " + entry.fileName);
+        } else {
+            vrMenu_.setStatus("Failed: " + entry.fileName);
             LOGE("Failed to load ROM %s with %s", entry.romPath.c_str(), corePath.c_str());
+        }
+    }
+
+    void handleMenuActions(const retro::MenuActions& actions) {
+        if (actions.rescanRoms) {
+            scanRoms();
+            vrMenu_.setStatus("Found " + std::to_string(roms_.size()) + " ROM(s)");
+        }
+        if (actions.loadRomIdx >= 0 && actions.loadRomIdx < static_cast<int>(roms_.size())) {
+            loadRomIndex(static_cast<size_t>(actions.loadRomIdx));
+        }
+        if (actions.saveSlot > 0) {
+            bool ok = libretro_.saveState(actions.saveSlot);
+            vrMenu_.setStatus(ok ? ("Saved slot " + std::to_string(actions.saveSlot))
+                                 : ("Save failed (slot " + std::to_string(actions.saveSlot) + ")"));
+        }
+        if (actions.loadSlot > 0) {
+            bool ok = libretro_.loadState(actions.loadSlot);
+            vrMenu_.setStatus(ok ? ("Loaded slot " + std::to_string(actions.loadSlot))
+                                 : ("No state in slot " + std::to_string(actions.loadSlot)));
+        }
+        if (actions.resetGame) {
+            libretro_.resetGame();
+            vrMenu_.setStatus("Game reset");
+        }
+        if (actions.envModeChanged) {
+            applySeeThroughMode();
+        }
+        if (actions.recenterTv) {
+            state_.tvCenter = {0.0f, 0.05f, -2.2f};
+            state_.tvScale = 1.0f;
+            vrMenu_.setStatus("TV position reset");
+        }
+        if (actions.closeMenu) {
+            state_.menuOpen = false;
         }
     }
 
@@ -264,30 +347,30 @@ private:
         gvr_beta_set_see_through_config(context_, seeThroughConfig_);
     }
 
-    void updateController(const gvr::Mat4f& headPose) {
+    enum class GrabTarget { NONE, MENU, TV };
+
+    void updateController(const gvr::Mat4f& headPose, bool& outPointerDown) {
+        outPointerDown = false;
         if (!controllerApi_) return;
         controllerState_.Update(*controllerApi_);
         state_.controllerConnected =
             (controllerState_.GetConnectionState() == GVR_CONTROLLER_CONNECTED);
 
-        if (!state_.controllerConnected) return;
-
-        // App button cycles EnvMode: LOUNGE -> VOID -> PASSTHROUGH -> LOUNGE.
-        if (controllerState_.GetButtonDown(GVR_CONTROLLER_BUTTON_APP)) {
-            int next = (static_cast<int>(state_.envMode) + 1) % 3;
-            state_.envMode = static_cast<retro::EnvMode>(next);
-            applySeeThroughMode();
-            LOGI("EnvMode switched to %d", next);
+        if (!state_.controllerConnected) {
+            grabTarget_ = GrabTarget::NONE;
+            state_.grabbing = false;
+            prevTouchValid_ = false;
+            return;
         }
 
-        // Touchpad click triggers pulse; clicking right edge (>0.7) cycles test ROMs in M2.1.
-        if (controllerState_.GetButtonDown(GVR_CONTROLLER_BUTTON_CLICK)) {
-            state_.triggerPulse = 0.25f;
-            if (controllerState_.IsTouching() && controllerState_.GetTouchPos().x > 0.7f && roms_.size() > 1) {
-                loadRomIndex(currentRomIdx_ + 1);
-            } else if (state_.hitTv) {
-                LOGI("Trigger hit TV at UV=(%.3f, %.3f)", state_.hitU, state_.hitV);
+        // App button toggles the world-space Dear ImGui menu.
+        if (controllerState_.GetButtonDown(GVR_CONTROLLER_BUTTON_APP)) {
+            state_.menuOpen = !state_.menuOpen;
+            if (!state_.menuOpen && grabTarget_ == GrabTarget::MENU) {
+                grabTarget_ = GrabTarget::NONE;
+                state_.grabbing = false;
             }
+            LOGI("Menu toggled via App button -> %d", state_.menuOpen ? 1 : 0);
         }
 
         gvr_mat4f headC = headPose;
@@ -301,14 +384,98 @@ private:
 
         state_.controllerRay.origin = {pos.x, pos.y, pos.z};
         state_.controllerRay.dir = retro::normalize(retro::rotateVec(rq, {0.0f, 0.0f, -1.0f}));
-        state_.hitTv = retro::intersectRayQuadZ(
+
+        // Raycast against menu first (if open), then TV (if visible).
+        state_.hitMenu = state_.menuOpen && retro::intersectRayQuadZ(
             state_.controllerRay,
-            state_.tvCenter,
-            state_.tvWidth,
-            state_.tvHeight,
-            state_.hitPoint,
-            state_.hitU,
-            state_.hitV);
+            state_.menuCenter,
+            state_.menuWidth,
+            state_.menuHeight,
+            state_.menuHitPoint,
+            state_.menuHitU,
+            state_.menuHitV);
+
+        state_.hitTv = (!state_.hitMenu) &&
+                       (state_.screenMode != retro::ScreenMode::NONE) &&
+                       retro::intersectRayQuadZ(
+                           state_.controllerRay,
+                           state_.tvCenter,
+                           state_.tvWidth * state_.tvScale,
+                           state_.tvHeight * state_.tvScale,
+                           state_.hitPoint,
+                           state_.hitU,
+                           state_.hitV);
+
+        // Grab start on touchpad click down:
+        // - Menu title bar (top 11% of menu quad) grabs the menu.
+        // - Clicking directly on the TV/projector grabs the TV.
+        if (controllerState_.GetButtonDown(GVR_CONTROLLER_BUTTON_CLICK)) {
+            state_.triggerPulse = 0.25f;
+            if (state_.hitMenu && state_.menuHitV < 0.11f) {
+                grabTarget_ = GrabTarget::MENU;
+                retro::Vec3 d = state_.menuHitPoint - state_.controllerRay.origin;
+                grabDistance_ = std::sqrt(retro::dot(d, d));
+                grabOffset_ = state_.menuCenter - state_.menuHitPoint;
+                prevTouchValid_ = false;
+            } else if (!state_.hitMenu && state_.hitTv) {
+                grabTarget_ = GrabTarget::TV;
+                retro::Vec3 d = state_.hitPoint - state_.controllerRay.origin;
+                grabDistance_ = std::sqrt(retro::dot(d, d));
+                grabOffset_ = state_.tvCenter - state_.hitPoint;
+                prevTouchValid_ = false;
+            }
+        }
+
+        bool clickHeld = controllerState_.GetButtonState(GVR_CONTROLLER_BUTTON_CLICK);
+        if (!clickHeld) {
+            grabTarget_ = GrabTarget::NONE;
+            state_.grabbing = false;
+            prevTouchValid_ = false;
+        }
+
+        if (grabTarget_ != GrabTarget::NONE && clickHeld) {
+            state_.grabbing = true;
+            outPointerDown = false;
+
+            if (controllerState_.IsTouching()) {
+                auto tp = controllerState_.GetTouchPos();
+                if (prevTouchValid_) {
+                    float dx = tp.x - prevTouchX_;
+                    float dy = tp.y - prevTouchY_;
+                    // Daydream touch.y: 0=top, 1=bottom. Swiping up (dy < 0) pushes further away.
+                    grabDistance_ -= dy * 2.5f;
+                    if (grabTarget_ == GrabTarget::MENU) {
+                        grabDistance_ = std::clamp(grabDistance_, 0.8f, 3.0f);
+                    } else {
+                        grabDistance_ = std::clamp(grabDistance_, 1.0f, 5.0f);
+                        state_.tvScale = std::clamp(state_.tvScale + dx * 1.5f, 0.5f, 2.5f);
+                    }
+                }
+                prevTouchX_ = tp.x;
+                prevTouchY_ = tp.y;
+                prevTouchValid_ = true;
+            } else {
+                prevTouchValid_ = false;
+            }
+
+            retro::Vec3 targetPos = state_.controllerRay.origin +
+                                    state_.controllerRay.dir * grabDistance_ +
+                                    grabOffset_;
+            targetPos.z = std::min(targetPos.z, -0.7f);
+
+            if (grabTarget_ == GrabTarget::MENU) {
+                state_.menuCenter = targetPos;
+                state_.hitMenu = true;
+                state_.menuHitPoint = state_.controllerRay.origin + state_.controllerRay.dir * grabDistance_;
+            } else {
+                state_.tvCenter = targetPos;
+                state_.hitTv = true;
+                state_.hitPoint = state_.controllerRay.origin + state_.controllerRay.dir * grabDistance_;
+            }
+        } else {
+            state_.grabbing = false;
+            outPointerDown = clickHeld && state_.hitMenu;
+        }
     }
 
     void renderEye(gvr::Eye eye,
@@ -329,6 +496,9 @@ private:
         retro::Mat4 viewProj = retro::multiply(toMat4(projGvr), view);
 
         renderer_.renderEye(viewProj, state_, totalTime);
+        if (state_.menuOpen) {
+            renderer_.renderMenuQuad(viewProj, state_, vrMenu_.textureId());
+        }
     }
 
     gvr_context* context_;
@@ -346,12 +516,24 @@ private:
     gvr::ControllerState controllerState_;
 
     retro::SceneRenderer renderer_;
+    retro::VrMenu vrMenu_;
     retro::AppState state_;
     retro::OpenSlAudio audio_;
     retro::LibretroHost libretro_;
 
     std::vector<RomEntry> roms_;
+    std::vector<retro::MenuRomItem> menuRoms_;
     size_t currentRomIdx_ = 0;
+
+    std::atomic<uint32_t> gamepadMask_{0};
+    bool prevMenuComboHeld_ = false;
+
+    GrabTarget grabTarget_ = GrabTarget::NONE;
+    float grabDistance_ = 2.0f;
+    retro::Vec3 grabOffset_{0.0f, 0.0f, 0.0f};
+    bool prevTouchValid_ = false;
+    float prevTouchX_ = 0.0f;
+    float prevTouchY_ = 0.0f;
 
     std::vector<uint8_t> frameUploadBuf_;
     int frameW_ = 0;

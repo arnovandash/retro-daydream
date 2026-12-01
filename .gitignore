@@ -36,5 +36,6 @@ compile_commands.json
 # Third-party SDKs (fetched via scripts/)
 third_party/gvr/
 third_party/libretro/
+third_party/imgui/
 platform/android_gvr/app/src/main/jniLibs/
 

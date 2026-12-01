@@ -3,6 +3,7 @@ project(retro_daydream_jni LANGUAGES CXX)
 
 set(REPO_ROOT "${CMAKE_CURRENT_SOURCE_DIR}/../../../../../../")
 set(GVR_ROOT "${REPO_ROOT}/third_party/gvr")
+set(IMGUI_ROOT "${REPO_ROOT}/third_party/imgui")
 
 add_library(gvr SHARED IMPORTED)
 set_target_properties(gvr PROPERTIES
@@ -14,12 +15,24 @@ add_library(retro_daydream_jni SHARED
     opensl_audio.cpp
     "${REPO_ROOT}/core/scene_renderer.cpp"
     "${REPO_ROOT}/core/libretro_host.cpp"
+    "${REPO_ROOT}/core/vr_menu.cpp"
+    "${IMGUI_ROOT}/imgui.cpp"
+    "${IMGUI_ROOT}/imgui_draw.cpp"
+    "${IMGUI_ROOT}/imgui_tables.cpp"
+    "${IMGUI_ROOT}/imgui_widgets.cpp"
+    "${IMGUI_ROOT}/backends/imgui_impl_opengl3.cpp"
+)
+
+target_compile_definitions(retro_daydream_jni PRIVATE
+    IMGUI_IMPL_OPENGL_ES3
 )
 
 target_include_directories(retro_daydream_jni PRIVATE
     "${REPO_ROOT}/core"
     "${GVR_ROOT}/headers"
     "${REPO_ROOT}/third_party/libretro"
+    "${IMGUI_ROOT}"
+    "${IMGUI_ROOT}/backends"
 )
 
 target_link_libraries(retro_daydream_jni

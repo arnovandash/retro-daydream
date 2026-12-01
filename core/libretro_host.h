@@ -23,12 +23,16 @@ public:
     LibretroHost& operator=(const LibretroHost&) = delete;
 
     void setDirectories(const std::string& systemDir, const std::string& saveDir);
+    void setStatesDirectory(const std::string& statesDir);
     void setAudioCallback(AudioCallback cb);
 
     bool loadGame(const std::string& corePath, const std::string& romPath);
     void unload();
 
     void setPaused(bool paused);
+    bool saveState(int slot);
+    bool loadState(int slot);
+    void resetGame();
     bool isLoaded() const { return loaded_.load(); }
     void setJoypadMask(uint32_t mask) { joypadMask_.store(mask, std::memory_order_relaxed); }
 
@@ -76,9 +80,13 @@ private:
     void (*fnUnloadGame_)() = nullptr;
     void* (*fnGetMemData_)(unsigned) = nullptr;
     size_t (*fnGetMemSize_)(unsigned) = nullptr;
+    size_t (*fnSerializeSize_)() = nullptr;
+    bool (*fnSerialize_)(void*, size_t) = nullptr;
+    bool (*fnUnserialize_)(const void*, size_t) = nullptr;
 
     std::string systemDir_ = "/sdcard/RetroDaydream/bios";
     std::string saveDir_ = "/sdcard/RetroDaydream/saves";
+    std::string statesDir_ = "/sdcard/RetroDaydream/states";
     std::string romPath_;
     std::string romName_;
 
@@ -92,6 +100,7 @@ private:
     std::atomic<uint32_t> joypadMask_{0};
 
     std::thread emuThread_;
+    std::mutex runMutex_;
 
     std::mutex videoMutex_;
     std::vector<uint8_t> videoRgba_;

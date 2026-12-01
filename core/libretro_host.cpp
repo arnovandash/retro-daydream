@@ -2,6 +2,7 @@
 
 #include <android/log.h>
 #include <dlfcn.h>
+#include <sys/stat.h>
 #include <zlib.h>
 
 #include <algorithm>
@@ -145,6 +146,10 @@ void LibretroHost::setDirectories(const std::string& systemDir, const std::strin
     saveDir_ = saveDir;
 }
 
+void LibretroHost::setStatesDirectory(const std::string& statesDir) {
+    statesDir_ = statesDir;
+}
+
 void LibretroHost::setAudioCallback(AudioCallback cb) {
     audioCb_ = std::move(cb);
 }
@@ -182,6 +187,9 @@ bool LibretroHost::loadGame(const std::string& corePath, const std::string& romP
     fnUnloadGame_ = reinterpret_cast<void (*)()>(loadSym("retro_unload_game"));
     fnGetMemData_ = reinterpret_cast<void* (*)(unsigned)>(loadSym("retro_get_memory_data"));
     fnGetMemSize_ = reinterpret_cast<size_t (*)(unsigned)>(loadSym("retro_get_memory_size"));
+    fnSerializeSize_ = reinterpret_cast<size_t (*)()>(loadSym("retro_serialize_size"));
+    fnSerialize_ = reinterpret_cast<bool (*)(void*, size_t)>(loadSym("retro_serialize"));
+    fnUnserialize_ = reinterpret_cast<bool (*)(const void*, size_t)>(loadSym("retro_unserialize"));
 
     if (!fnInit_ || !fnDeinit_ || !fnGetSysInfo_ || !fnGetAvInfo_ || !fnSetEnv_ ||
         !fnSetVideo_ || !fnSetAudio_ || !fnSetAudioBatch_ || !fnSetInputPoll_ ||
@@ -211,6 +219,7 @@ bool LibretroHost::loadGame(const std::string& corePath, const std::string& romP
     std::string innerName;
     std::string effectivePath = romPath;
 
+    std::string tempExtractedPath;
     if (!sysInfo_.need_fullpath) {
         std::vector<uint8_t> raw;
         if (!readFileBytes(romPath, raw)) {
@@ -232,6 +241,29 @@ bool LibretroHost::loadGame(const std::string& corePath, const std::string& romP
         gameInfo.path = effectivePath.c_str();
         gameInfo.data = romBytes.data();
         gameInfo.size = romBytes.size();
+    } else if (endsWithIgnoreCase(romPath, ".zip")) {
+        std::vector<uint8_t> raw;
+        if (!readFileBytes(romPath, raw) || !extractFirstZipEntry(raw, romBytes, innerName)) {
+            LOGE("Failed to extract fullpath ZIP ROM: %s", romPath.c_str());
+            unload();
+            return false;
+        }
+        std::string tmpDir = saveDir_ + "/_tmp";
+        mkdir(tmpDir.c_str(), 0775);
+        tempExtractedPath = tmpDir + "/" + baseName(innerName);
+        std::ofstream out(tempExtractedPath, std::ios::binary | std::ios::trunc);
+        if (!out.is_open()) {
+            LOGE("Failed to write temp extracted ROM: %s", tempExtractedPath.c_str());
+            unload();
+            return false;
+        }
+        out.write(reinterpret_cast<const char*>(romBytes.data()),
+                  static_cast<std::streamsize>(romBytes.size()));
+        out.close();
+        LOGI("Extracted fullpath ZIP -> %s (%zu bytes)", tempExtractedPath.c_str(), romBytes.size());
+        gameInfo.path = tempExtractedPath.c_str();
+        gameInfo.data = nullptr;
+        gameInfo.size = 0;
     } else {
         gameInfo.path = romPath.c_str();
         gameInfo.data = nullptr;
@@ -303,12 +335,57 @@ void LibretroHost::unload() {
     fnUnloadGame_ = nullptr;
     fnGetMemData_ = nullptr;
     fnGetMemSize_ = nullptr;
+    fnSerializeSize_ = nullptr;
+    fnSerialize_ = nullptr;
+    fnUnserialize_ = nullptr;
 
     if (sInstance_ == this) sInstance_ = nullptr;
 }
 
 void LibretroHost::setPaused(bool paused) {
     paused_.store(paused);
+}
+
+bool LibretroHost::saveState(int slot) {
+    if (!loaded_.load() || !fnSerializeSize_ || !fnSerialize_) return false;
+    std::lock_guard<std::mutex> lock(runMutex_);
+    size_t sz = fnSerializeSize_();
+    if (sz == 0) return false;
+    std::vector<uint8_t> buf(sz);
+    if (!fnSerialize_(buf.data(), sz)) {
+        LOGE("retro_serialize failed for slot %d", slot);
+        return false;
+    }
+    std::string path = statesDir_ + "/" + stripExtension(romName_) + ".state" + std::to_string(slot);
+    std::ofstream f(path, std::ios::binary | std::ios::trunc);
+    if (!f.is_open()) {
+        LOGE("Failed to open state file for write: %s", path.c_str());
+        return false;
+    }
+    f.write(reinterpret_cast<const char*>(buf.data()), static_cast<std::streamsize>(sz));
+    LOGI("Saved state slot %d (%zu bytes) -> %s", slot, sz, path.c_str());
+    return f.good();
+}
+
+bool LibretroHost::loadState(int slot) {
+    if (!loaded_.load() || !fnUnserialize_) return false;
+    std::string path = statesDir_ + "/" + stripExtension(romName_) + ".state" + std::to_string(slot);
+    std::vector<uint8_t> buf;
+    if (!readFileBytes(path, buf)) {
+        LOGE("State slot %d not found: %s", slot, path.c_str());
+        return false;
+    }
+    std::lock_guard<std::mutex> lock(runMutex_);
+    bool ok = fnUnserialize_(buf.data(), buf.size());
+    LOGI("Loaded state slot %d (%zu bytes): %s", slot, buf.size(), ok ? "OK" : "FAIL");
+    return ok;
+}
+
+void LibretroHost::resetGame() {
+    if (!loaded_.load() || !fnReset_) return;
+    std::lock_guard<std::mutex> lock(runMutex_);
+    fnReset_();
+    LOGI("Reset game: %s", romName_.c_str());
 }
 
 bool LibretroHost::consumeVideoFrame(std::vector<uint8_t>& outRgba, int& outW, int& outH) {
@@ -332,7 +409,10 @@ void LibretroHost::emuThreadFunc() {
             nextTick = std::chrono::steady_clock::now();
             continue;
         }
-        fnRun_();
+        {
+            std::lock_guard<std::mutex> lock(runMutex_);
+            fnRun_();
+        }
         nextTick += framePeriod;
         auto now = std::chrono::steady_clock::now();
         if (nextTick > now) {
