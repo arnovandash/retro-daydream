@@ -95,10 +95,8 @@ AppController::AppController(std::string nativeLibDir,
     }
 
     scanRoms();
-    if (!roms_.empty()) {
-        loadRomIndex(0);
-    } else {
-        state_.menuOpen = true;
+    state_.menuOpen = true;
+    if (roms_.empty()) {
         LOGI("No ROMs found in %s/roms/*", dataRootDir_.c_str());
     }
 }
@@ -150,6 +148,11 @@ void AppController::setGamepadMask(uint32_t mask) {
 
 void AppController::showToast(const std::string& msg) {
     vrMenu_.showToast(msg);
+}
+
+void AppController::rescanRoms(bool autoLoadIfNone) {
+    (void)autoLoadIfNone;
+    scanRoms();
 }
 
 void AppController::updateFrame(const Mat4& headFromStart, const WandInput& wand) {

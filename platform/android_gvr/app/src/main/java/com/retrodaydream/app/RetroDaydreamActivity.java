@@ -1,11 +1,13 @@
 package com.retrodaydream.app;
 
+import android.Manifest;
 import android.app.Activity;
 import android.bluetooth.BluetoothDevice;
 import android.content.BroadcastReceiver;
 import android.content.Context;
 import android.content.Intent;
 import android.content.IntentFilter;
+import android.content.pm.PackageManager;
 import android.opengl.GLSurfaceView;
 import android.os.Bundle;
 import android.view.InputDevice;
@@ -40,6 +42,8 @@ public class RetroDaydreamActivity extends Activity {
     private static final int BIT_R2 = 13;
     private static final int BIT_L3 = 14;
     private static final int BIT_R3 = 15;
+
+    private static final int REQ_STORAGE_PERMISSIONS = 1001;
 
     private long nativeApp;
     private GvrLayout gvrLayout;
@@ -132,6 +136,52 @@ public class RetroDaydreamActivity extends Activity {
         btFilter.addAction(BluetoothDevice.ACTION_ACL_CONNECTED);
         btFilter.addAction(BluetoothDevice.ACTION_ACL_DISCONNECTED);
         registerReceiver(btReceiver, btFilter);
+
+        ensureStoragePermissions();
+    }
+
+    private void ensureStoragePermissions() {
+        boolean readGranted = checkSelfPermission(Manifest.permission.READ_EXTERNAL_STORAGE)
+                == PackageManager.PERMISSION_GRANTED;
+        boolean writeGranted = checkSelfPermission(Manifest.permission.WRITE_EXTERNAL_STORAGE)
+                == PackageManager.PERMISSION_GRANTED;
+        if (!readGranted || !writeGranted) {
+            requestPermissions(
+                    new String[] {
+                        Manifest.permission.READ_EXTERNAL_STORAGE,
+                        Manifest.permission.WRITE_EXTERNAL_STORAGE
+                    },
+                    REQ_STORAGE_PERMISSIONS);
+        }
+    }
+
+    @Override
+    public void onRequestPermissionsResult(
+            int requestCode, String[] permissions, int[] grantResults) {
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults);
+        if (requestCode == REQ_STORAGE_PERMISSIONS && nativeApp != 0) {
+            boolean allGranted = grantResults.length > 0;
+            for (int result : grantResults) {
+                if (result != PackageManager.PERMISSION_GRANTED) {
+                    allGranted = false;
+                    break;
+                }
+            }
+            if (allGranted) {
+                surfaceView.queueEvent(new Runnable() {
+                    @Override
+                    public void run() {
+                        if (nativeApp != 0) {
+                            nativeRescanRoms(nativeApp);
+                        }
+                    }
+                });
+            } else {
+                nativeShowToast(
+                        nativeApp,
+                        "Storage permission needed for /sdcard/RetroDaydream");
+            }
+        }
     }
 
     @Override
@@ -266,4 +316,5 @@ public class RetroDaydreamActivity extends Activity {
     private native void nativeOnDrawFrame(long nativeApp);
     private native void nativeSetGamepadMask(long nativeApp, int mask);
     private native void nativeShowToast(long nativeApp, String message);
+    private native void nativeRescanRoms(long nativeApp);
 }

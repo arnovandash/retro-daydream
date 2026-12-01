@@ -77,6 +77,7 @@ public:
     }
 
     void showToast(const std::string& msg) { app_.showToast(msg); }
+    void rescanRoms() { app_.rescanRoms(true); }
     void setGamepadMask(uint32_t mask) { app_.setGamepadMask(mask); }
 
     void onResume() {
@@ -358,6 +359,14 @@ Java_com_retrodaydream_app_RetroDaydreamActivity_nativeShowToast(
     if (chars) {
         reinterpret_cast<RetroDaydreamGvrBridge*>(nativeApp)->showToast(chars);
         env->ReleaseStringUTFChars(message, chars);
+    }
+}
+
+JNIEXPORT void JNICALL
+Java_com_retrodaydream_app_RetroDaydreamActivity_nativeRescanRoms(
+        JNIEnv* /*env*/, jobject /*thiz*/, jlong nativeApp) {
+    if (nativeApp) {
+        reinterpret_cast<RetroDaydreamGvrBridge*>(nativeApp)->rescanRoms();
     }
 }
 

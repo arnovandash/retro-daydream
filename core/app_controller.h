@@ -59,6 +59,7 @@ public:
 
     void setGamepadMask(uint32_t mask);
     void showToast(const std::string& msg);
+    void rescanRoms(bool autoLoadIfNone = true);
 
     void updateFrame(const Mat4& headFromStart, const WandInput& wand);
     void clearFrame();

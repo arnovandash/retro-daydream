@@ -2,7 +2,7 @@
 
 Standalone VR retro gaming & virtual environment frontend for the **Lenovo Mirage Solo** (Google Daydream). Built with native C/C++, OpenGL ES 3.0, and the Google VR NDK (`gvr-android-sdk`) with `libretro` virtual CRT emulation, 3DoF raycast lightgun support, and swappable environments. The engine (`core/`) is modular and platform-agnostic, so it can be ported to other headsets (e.g., OpenXR / Quest / desktop) with a thin platform adapter.
 
-> **No bootloader unlock or root required.** Runs on stock Android 8.0 Daydream OS via `adb install`.
+> **No bootloader unlock or root required.** Runs on stock Android 8.0 Daydream OS (sideload via `adb install` or community stores like Opendream) and prompts for storage permission on first launch.
 >
 > **Disclaimer:** This project is vibe coded for personal use. No support is provided, and things are almost guaranteed to break — use at your own risk.
 
@@ -40,7 +40,7 @@ Standalone VR retro gaming & virtual environment frontend for the **Lenovo Mirag
 - **Low-Latency OpenSL ES Tuning:** 256-frame buffers, `SL_ANDROID_PERFORMANCE_LATENCY`, linear resampling, and a 70 ms ring-buffer latency cap.
 
 ### World-Space VR Menu, Screenshots, Hotkeys & Notifications
-- **World-Space Dear ImGui Menu:** Grabbable `800×600` OpenGL ES 3.0 FBO 4-tab panel (**Library**, **Game**, **Display & Room**, **Core Options**) navigable with both the **Daydream 3DoF laser pointer** (including **touchpad swipe scrolling**) and a **Bluetooth gamepad**.
+- **World-Space Dear ImGui Menu:** Grabbable `800×600` OpenGL ES 3.0 FBO 4-tab panel (**Library**, **Game**, **Display & Room**, **Core Options**) navigable with both the **Daydream 3DoF laser pointer** (including **touchpad swipe scrolling**) and a **Bluetooth gamepad**. Launches onto a CRT test pattern with the Library menu open, and automatically rescans `/sdcard/RetroDaydream/roms/*` once storage permissions are accepted on first run.
 - **PNG Screenshots:** Saved to `/sdcard/RetroDaydream/screenshots/shot_<epoch_ms>.png` via the top-right camera icon in the menu tab bar (keeps menu open), the Game tab button, or `Select + D-Pad Up`.
 - **Gamepad Hotkeys:** `Start + Select` (or `L1 + R1 + Start`) Menu, `Select + D-Pad Up` Screenshot, `Select + R1` Save State, `Select + L1` Quickload, `Select + D-Pad Left / Right` Switch Save Slot (1–5).
 - **Head-Locked VR Toast Notifications:** On-screen alerts for save/load/slot changes, screenshots, Daydream wand connect/disconnect, and Bluetooth ACL controller/headset connect/disconnect.
@@ -54,7 +54,13 @@ Standalone VR retro gaming & virtual environment frontend for the **Lenovo Mirag
   - Android NDK `25.2.9519653` & CMake `3.22.1`
   - `curl`, `unzip`, `tar`
 
-## Quick Start: Build & Deploy
+## Quick Start: Installing a Release APK
+
+1. Sideload the APK from [Releases](https://github.com/arnovandash/retro-daydream/releases) (or install via Opendream).
+2. Copy your ROMs (and PS1/Sega CD BIOS files if needed) into `/sdcard/RetroDaydream/` (see [Device Storage Layout](#device-storage-layout-sdcardretrodaydream) below).
+3. Launch **Retro Daydream** from Daydream Home and accept the storage permission prompt on first run — your ROMs will scan automatically.
+
+## Building from Source
 
 1. **Fetch third-party SDKs, cores, and Dear ImGui** (gitignored):
    ```bash
@@ -74,13 +80,12 @@ Standalone VR retro gaming & virtual environment frontend for the **Lenovo Mirag
    ./gradlew --no-daemon assembleDebug
    ```
 
-4. **Install, grant storage permissions, and launch:**
+4. **Install and launch:**
    ```bash
    adb install -r app/build/outputs/apk/debug/app-debug.apk
-   adb shell pm grant com.retrodaydream.app android.permission.READ_EXTERNAL_STORAGE
-   adb shell pm grant com.retrodaydream.app android.permission.WRITE_EXTERNAL_STORAGE
    adb shell am start -n com.retrodaydream.app/.RetroDaydreamActivity
    ```
+   *(Optional: pass `adb install -r -g ...` if you want `adb` to pre-grant storage permissions instead of clicking through the first-run prompt.)*
 
 ## Controls
 
