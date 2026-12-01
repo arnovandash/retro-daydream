@@ -105,11 +105,87 @@ void VrMenu::setStatus(const std::string& msg) {
     statusTimer_ = 4.0f;
 }
 
+void VrMenu::showToast(const std::string& msg, float durationSec) {
+    std::lock_guard<std::mutex> lock(toastMutex_);
+    toastMsg_ = msg;
+    toastTimer_ = durationSec;
+}
+
+bool VrMenu::hasActiveToast() const {
+    std::lock_guard<std::mutex> lock(toastMutex_);
+    return toastTimer_ > 0.0f && !toastMsg_.empty();
+}
+
+void VrMenu::renderToastToTexture(float dt) {
+    if (!initialized_) return;
+    std::string msg;
+    {
+        std::lock_guard<std::mutex> lock(toastMutex_);
+        if (toastTimer_ <= 0.0f || toastMsg_.empty()) return;
+        toastTimer_ = std::max(0.0f, toastTimer_ - dt);
+        msg = toastMsg_;
+    }
+
+    ImGuiIO& io = ImGui::GetIO();
+    io.DeltaTime = (dt > 0.0001f && dt < 0.2f) ? dt : (1.0f / 75.0f);
+    io.DisplaySize = ImVec2(static_cast<float>(kWidth), static_cast<float>(kHeight));
+    io.AddMouseButtonEvent(0, false);
+
+    ImGui_ImplOpenGL3_NewFrame();
+    ImGui::NewFrame();
+
+    ImVec2 textSz = ImGui::CalcTextSize(msg.c_str());
+    float pillW = std::min(static_cast<float>(kWidth) - 40.0f, textSz.x + 56.0f);
+    float pillH = textSz.y + 32.0f;
+    ImGui::SetNextWindowPos(
+        ImVec2((static_cast<float>(kWidth) - pillW) * 0.5f, static_cast<float>(kHeight) - pillH - 24.0f),
+        ImGuiCond_Always);
+    ImGui::SetNextWindowSize(ImVec2(pillW, pillH), ImGuiCond_Always);
+
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowRounding, 18.0f);
+    ImGui::PushStyleColor(ImGuiCol_WindowBg, ImVec4(0.06f, 0.08f, 0.14f, 0.90f));
+    ImGui::PushStyleColor(ImGuiCol_Border, ImVec4(0.25f, 0.78f, 1.0f, 0.90f));
+    ImGuiWindowFlags flags = ImGuiWindowFlags_NoDecoration |
+                             ImGuiWindowFlags_NoInputs |
+                             ImGuiWindowFlags_NoNav |
+                             ImGuiWindowFlags_NoMove;
+    if (ImGui::Begin("##Toast", nullptr, flags)) {
+        ImGui::SetCursorPosX((pillW - textSz.x) * 0.5f);
+        ImGui::SetCursorPosY((pillH - textSz.y) * 0.5f);
+        ImGui::TextUnformatted(msg.c_str());
+    }
+    ImGui::End();
+    ImGui::PopStyleColor(2);
+    ImGui::PopStyleVar();
+
+    ImGui::Render();
+
+    GLint prevFbo = 0;
+    GLint prevViewport[4] = {0, 0, 0, 0};
+    glGetIntegerv(GL_FRAMEBUFFER_BINDING, &prevFbo);
+    glGetIntegerv(GL_VIEWPORT, prevViewport);
+
+    glBindFramebuffer(GL_FRAMEBUFFER, fbo_);
+    glViewport(0, 0, kWidth, kHeight);
+    glDisable(GL_DEPTH_TEST);
+    glClearColor(0.0f, 0.0f, 0.0f, 0.0f);
+    glClear(GL_COLOR_BUFFER_BIT);
+    ImGui_ImplOpenGL3_RenderDrawData(ImGui::GetDrawData());
+    glEnable(GL_DEPTH_TEST);
+
+    glBindFramebuffer(GL_FRAMEBUFFER, static_cast<GLuint>(prevFbo));
+    glViewport(prevViewport[0], prevViewport[1], prevViewport[2], prevViewport[3]);
+}
+
 MenuActions VrMenu::renderToTexture(
         AppState& state,
         const std::vector<MenuRomItem>& roms,
         int activeRomIdx,
         const std::vector<CoreOption>& coreOptions,
+        const std::vector<ControllerDeviceOption>& port0Devices,
+        unsigned port0Selected,
+        const std::vector<ControllerDeviceOption>& port1Devices,
+        unsigned port1Selected,
         uint32_t gamepadMask,
         bool pointerActive,
         float pointerU,
@@ -170,6 +246,19 @@ MenuActions VrMenu::renderToTexture(
 
     if (ImGui::Begin("Retro Daydream  (Drag Title Bar to Move)", nullptr, flags)) {
         if (ImGui::BeginTabBar("MainTabs")) {
+            if (ImGui::TabItemButton("  [o]  ", ImGuiTabItemFlags_Trailing | ImGuiTabItemFlags_NoTooltip)) {
+                actions.takeScreenshot = true;
+            }
+            {
+                ImVec2 rMin = ImGui::GetItemRectMin();
+                ImVec2 rMax = ImGui::GetItemRectMax();
+                ImVec2 c((rMin.x + rMax.x) * 0.5f, (rMin.y + rMax.y) * 0.5f);
+                ImDrawList* dl = ImGui::GetWindowDrawList();
+                dl->AddRectFilled(rMin, rMax, IM_COL32(36, 56, 92, 230), 6.0f);
+                dl->AddRect(ImVec2(c.x - 14.0f, c.y - 9.0f), ImVec2(c.x + 14.0f, c.y + 11.0f), IM_COL32(220, 240, 255, 255), 3.0f, 0, 2.2f);
+                dl->AddRectFilled(ImVec2(c.x - 6.0f, c.y - 13.0f), ImVec2(c.x + 6.0f, c.y - 9.0f), IM_COL32(220, 240, 255, 255), 2.0f);
+                dl->AddCircle(ImVec2(c.x, c.y + 1.0f), 5.5f, IM_COL32(90, 210, 255, 255), 16, 2.2f);
+            }
             if (ImGui::BeginTabItem("Library")) {
                 if (ImGui::Button("Rescan ROMs")) {
                     actions.rescanRoms = true;
@@ -213,16 +302,21 @@ MenuActions VrMenu::renderToTexture(
                 }
                 ImGui::Separator();
 
-                if (ImGui::Button("Resume", ImVec2(180, 0))) {
+                if (ImGui::Button("Resume", ImVec2(170, 0))) {
                     actions.closeMenu = true;
                 }
                 ImGui::SameLine();
-                if (ImGui::Button("Reset Game", ImVec2(180, 0))) {
+                if (ImGui::Button("Reset Game", ImVec2(170, 0))) {
                     actions.resetGame = true;
+                }
+                ImGui::SameLine();
+                if (ImGui::Button("Screenshot", ImVec2(170, 0))) {
+                    actions.takeScreenshot = true;
+                    actions.closeMenu = true;
                 }
 
                 ImGui::Spacing();
-                ImGui::Text("Save State:");
+                ImGui::Text("Save State (Active Hotkey Slot: %d):", state.activeSaveSlot);
                 for (int slot = 1; slot <= 5; ++slot) {
                     if (slot > 1) ImGui::SameLine();
                     std::string lbl = "Save " + std::to_string(slot);
@@ -240,6 +334,48 @@ MenuActions VrMenu::renderToTexture(
                         actions.loadSlot = slot;
                     }
                 }
+
+                ImGui::Spacing();
+                ImGui::Separator();
+                ImGui::Checkbox("Lightgun Mode", &state.lightgunMode);
+                ImGui::SameLine();
+                ImGui::Checkbox("Show Crosshair", &state.lightgunCrosshair);
+
+                auto drawPortPicker = [&](int portIdx,
+                                          const char* label,
+                                          const std::vector<ControllerDeviceOption>& devs,
+                                          unsigned curId) {
+                    if (devs.empty()) return;
+                    int curIdx = 0;
+                    for (int i = 0; i < static_cast<int>(devs.size()); ++i) {
+                        if (devs[i].id == curId) {
+                            curIdx = i;
+                            break;
+                        }
+                    }
+                    ImGui::PushID(portIdx + 500);
+                    ImGui::Text("%s", label);
+                    ImGui::SameLine();
+                    int n = static_cast<int>(devs.size());
+                    if (ImGui::Button("<", ImVec2(42, 0))) {
+                        actions.setPortIdx = portIdx;
+                        actions.setPortDeviceId = devs[(curIdx - 1 + n) % n].id;
+                    }
+                    ImGui::SameLine();
+                    if (ImGui::Button(devs[curIdx].desc.c_str(), ImVec2(240, 0))) {
+                        actions.setPortIdx = portIdx;
+                        actions.setPortDeviceId = devs[(curIdx + 1) % n].id;
+                    }
+                    ImGui::SameLine();
+                    if (ImGui::Button(">", ImVec2(42, 0))) {
+                        actions.setPortIdx = portIdx;
+                        actions.setPortDeviceId = devs[(curIdx + 1) % n].id;
+                    }
+                    ImGui::PopID();
+                };
+                drawPortPicker(0, "Port 1:", port0Devices, port0Selected);
+                drawPortPicker(1, "Port 2:", port1Devices, port1Selected);
+                ImGui::TextWrapped("Lightgun: Click=Shoot, Offscreen/Bottom=Reload, Top=Start, L/R=Aux A/B");
                 ImGui::EndTabItem();
             }
 

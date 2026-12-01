@@ -20,6 +20,7 @@ public:
     void updateVideoFrame(const uint8_t* rgba, int width, int height);
     void renderEye(const Mat4& viewProj, const AppState& state, float timeSeconds);
     void renderMenuQuad(const Mat4& viewProj, const AppState& state, unsigned int menuTexId);
+    void renderToastQuad(const Mat4& eyeProjView, unsigned int texId);
 
 private:
     bool buildShaders();

@@ -32,7 +32,10 @@ struct AppState {
     float tvPitch = 0.0f;
     bool faceOnDrag = true;
     bool tvMoveMode = false;
+    bool lightgunMode = false;
+    bool lightgunCrosshair = true;
     int defaultProfileSlot = 1;
+    int activeSaveSlot = 1;
 
     // World-space floating Dear ImGui menu quad.
     bool menuOpen = false;

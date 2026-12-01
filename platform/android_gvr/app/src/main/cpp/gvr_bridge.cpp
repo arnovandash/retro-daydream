@@ -16,6 +16,7 @@
 #include "opensl_audio.h"
 #include "room_profile.h"
 #include "scene_renderer.h"
+#include "screenshot.h"
 #include "vec_math.h"
 #include "vr/gvr/capi/include/gvr.h"
 #include "vr/gvr/capi/include/gvr_beta.h"
@@ -150,6 +151,10 @@ public:
         }
     }
 
+    void showToast(const std::string& msg) {
+        vrMenu_.showToast(msg);
+    }
+
     void setGamepadMask(uint32_t mask) {
         gamepadMask_.store(mask, std::memory_order_relaxed);
     }
@@ -199,14 +204,17 @@ public:
     }
 
     void onResume() {
+        appPaused_ = false;
         gvrApi_->ResumeTracking();
         if (controllerApi_) controllerApi_->Resume();
-        libretro_.setPaused(false);
+        libretro_.setPaused(appPaused_ || state_.menuOpen);
         applySeeThroughMode();
     }
 
     void onPause() {
+        appPaused_ = true;
         libretro_.setPaused(true);
+        audio_.clear();
         gvrApi_->PauseTracking();
         if (controllerApi_) controllerApi_->Pause();
     }
@@ -231,25 +239,71 @@ public:
         gvr::Mat4f headPose = gvrApi_->GetHeadSpaceFromStartSpaceRotation(targetTime);
 
         uint32_t gpMask = gamepadMask_.load(std::memory_order_relaxed);
-        bool comboHeld = (gpMask & kMenuComboMask) == kMenuComboMask;
-        if (comboHeld && !prevMenuComboHeld_) {
+        bool selectHeld = (gpMask & (1u << 2)) != 0;
+        uint32_t prevMask = prevGpMask_;
+        prevGpMask_ = gpMask;
+
+        auto chordPressed = [&](int bit) -> bool {
+            uint32_t m = (1u << bit);
+            return selectHeld && ((gpMask & m) != 0) && ((prevMask & m) == 0);
+        };
+
+        bool legacyComboHeld = (gpMask & kMenuComboMask) == kMenuComboMask;
+        bool legacyComboEdge = legacyComboHeld && !prevMenuComboHeld_;
+        prevMenuComboHeld_ = legacyComboHeld;
+
+        if (chordPressed(3) || legacyComboEdge) {  // Start + Select (or L1+R1+Start)
             state_.menuOpen = !state_.menuOpen;
-            LOGI("Menu toggled via gamepad combo -> %d", state_.menuOpen ? 1 : 0);
+            LOGI("Menu toggled via gamepad -> %d", state_.menuOpen ? 1 : 0);
         }
-        prevMenuComboHeld_ = comboHeld;
+
+        if (!state_.menuOpen) {
+            if (chordPressed(4)) {  // Select + D-Pad Up = Screenshot
+                pendingScreenshot_ = true;
+            }
+            if (chordPressed(10)) {  // Select + L1 = Quickload
+                bool ok = libretro_.loadState(state_.activeSaveSlot);
+                vrMenu_.showToast(ok ? ("Loaded State Slot " + std::to_string(state_.activeSaveSlot))
+                                     : ("No State in Slot " + std::to_string(state_.activeSaveSlot)));
+            }
+            if (chordPressed(11)) {  // Select + R1 = Save State
+                bool ok = libretro_.saveState(state_.activeSaveSlot);
+                vrMenu_.showToast(ok ? ("Saved State Slot " + std::to_string(state_.activeSaveSlot))
+                                     : ("Save Failed (Slot " + std::to_string(state_.activeSaveSlot) + ")"));
+            }
+            if (chordPressed(6)) {  // Select + D-Pad Left = Prev Save Slot
+                state_.activeSaveSlot = (state_.activeSaveSlot == 1) ? 5 : (state_.activeSaveSlot - 1);
+                vrMenu_.showToast("Save Slot: " + std::to_string(state_.activeSaveSlot));
+            }
+            if (chordPressed(7)) {  // Select + D-Pad Right = Next Save Slot
+                state_.activeSaveSlot = (state_.activeSaveSlot == 5) ? 1 : (state_.activeSaveSlot + 1);
+                vrMenu_.showToast("Save Slot: " + std::to_string(state_.activeSaveSlot));
+            }
+        }
 
         bool pointerDown = false;
         float scrollDeltaY = 0.0f;
         updateController(headPose, pointerDown, scrollDeltaY);
 
         if (state_.menuOpen) {
+            if (!wasMenuPaused_) {
+                audio_.clear();
+                wasMenuPaused_ = true;
+            }
+            libretro_.setPaused(true);
             libretro_.setJoypadMask(0);
             auto coreOpts = libretro_.getCoreOptions();
+            auto p0Devs = libretro_.getPortDevices(0);
+            auto p1Devs = libretro_.getPortDevices(1);
             auto actions = vrMenu_.renderToTexture(
                 state_,
                 menuRoms_,
                 roms_.empty() ? -1 : static_cast<int>(currentRomIdx_),
                 coreOpts,
+                p0Devs,
+                libretro_.getSelectedPortDevice(0),
+                p1Devs,
+                libretro_.getSelectedPortDevice(1),
                 gpMask,
                 state_.controllerConnected && state_.hitMenu,
                 state_.menuHitU,
@@ -260,7 +314,18 @@ public:
                 dt);
             handleMenuActions(actions);
         } else {
-            libretro_.setJoypadMask(gpMask);
+            wasMenuPaused_ = false;
+            libretro_.setPaused(appPaused_);
+            constexpr uint32_t kHotkeySecondaryMask =
+                (1u << 3) | (1u << 4) | (1u << 6) | (1u << 7) | (1u << 10) | (1u << 11);
+            uint32_t gameMask = selectHeld ? (gpMask & ~kHotkeySecondaryMask) : gpMask;
+            libretro_.setJoypadMask(gameMask);
+            updateLightgun(gameMask);
+        }
+
+        bool drawToast = !state_.menuOpen && vrMenu_.hasActiveToast();
+        if (drawToast) {
+            vrMenu_.renderToastToTexture(dt);
         }
 
         viewportList_->SetToRecommendedBufferViewports();
@@ -272,8 +337,16 @@ public:
 
         renderer_.clearFrame(state_.envMode);
 
-        renderEye(GVR_LEFT_EYE, *viewportLeft_, headPose, totalTime);
-        renderEye(GVR_RIGHT_EYE, *viewportRight_, headPose, totalTime);
+        renderEye(GVR_LEFT_EYE, *viewportLeft_, headPose, totalTime, false);
+        if (pendingScreenshot_) {
+            pendingScreenshot_ = false;
+            captureScreenshot(*viewportLeft_);
+        }
+        if (drawToast) {
+            renderEyeToast(GVR_LEFT_EYE, *viewportLeft_);
+        }
+
+        renderEye(GVR_RIGHT_EYE, *viewportRight_, headPose, totalTime, drawToast);
 
         frame.Unbind();
         frame.Submit(*viewportList_, headPose);
@@ -302,11 +375,122 @@ private:
         std::string corePath = nativeLibDir_ + "/" + entry.coreSoName;
         audio_.clear();
         if (libretro_.loadGame(corePath, entry.romPath)) {
+            autoSelectLightgun(entry);
             vrMenu_.setStatus("Loaded " + entry.fileName);
         } else {
+            state_.lightgunMode = false;
             vrMenu_.setStatus("Failed: " + entry.fileName);
             LOGE("Failed to load ROM %s with %s", entry.romPath.c_str(), corePath.c_str());
         }
+    }
+
+    void autoSelectLightgun(const RomEntry& entry) {
+        auto findBySubstring = [](const std::vector<retro::ControllerDeviceOption>& devs,
+                                  const char* needle,
+                                  unsigned& outId) -> bool {
+            for (const auto& d : devs) {
+                std::string lower = d.desc;
+                for (char& c : lower) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+                if (lower.find(needle) != std::string::npos) {
+                    outId = d.id;
+                    return true;
+                }
+            }
+            return false;
+        };
+
+        state_.lightgunMode = false;
+        if (entry.systemTag == "PS1-LG") {
+            bool isDieHard = (entry.fileName.find("Die Hard") != std::string::npos);
+            bool isHornedOwl = (entry.fileName.find("Horned Owl") != std::string::npos);
+            if (isDieHard) {
+                // Die Hard Trilogy requires Joypad on Port 1 for its menu; put Justifier on Port 2.
+                auto devs1 = libretro_.getPortDevices(1);
+                unsigned id = 0;
+                if (findBySubstring(devs1, "justifier", id) || findBySubstring(devs1, "konami", id)) {
+                    libretro_.setPortDevice(1, id);
+                    state_.lightgunMode = true;
+                }
+            } else {
+                auto devs0 = libretro_.getPortDevices(0);
+                unsigned id = 0;
+                if (isHornedOwl && (findBySubstring(devs0, "justifier", id) || findBySubstring(devs0, "konami", id))) {
+                    libretro_.setPortDevice(0, id);
+                    state_.lightgunMode = true;
+                } else if (findBySubstring(devs0, "guncon", id) ||
+                           findBySubstring(devs0, "justifier", id) ||
+                           findBySubstring(devs0, "konami", id)) {
+                    libretro_.setPortDevice(0, id);
+                    state_.lightgunMode = true;
+                }
+            }
+        } else if (entry.systemTag == "SCD") {
+            if (entry.fileName.find("Mad Dog") != std::string::npos ||
+                entry.fileName.find("Johnny Rock") != std::string::npos) {
+                auto devs = libretro_.getPortDevices(1);
+                unsigned id = 0;
+                if (findBySubstring(devs, "justifier", id)) {
+                    libretro_.setPortDevice(1, id);
+                    state_.lightgunMode = true;
+                }
+            }
+        }
+    }
+
+    void updateLightgun(uint32_t gpMask) {
+        if (!state_.lightgunMode || state_.tvMoveMode) return;
+
+        retro::LightgunState lg{};
+        lg.offscreen = !state_.hitTv;
+
+        if (state_.hitTv) {
+            float u = state_.hitU;
+            float v = state_.hitV;
+            // Compensate for the CRT barrel warp in kCrtFragSrc so aim matches visible pixels.
+            if (state_.screenMode == retro::ScreenMode::CRT_TV) {
+                float cx = u * 2.0f - 1.0f;
+                float cy = v * 2.0f - 1.0f;
+                float r2 = cx * cx + cy * cy;
+                float warp = 1.0f + 0.045f * r2;
+                u = std::clamp(cx * warp * 0.5f + 0.5f, 0.0f, 1.0f);
+                v = std::clamp(cy * warp * 0.5f + 0.5f, 0.0f, 1.0f);
+            }
+            lg.screenX = static_cast<int16_t>(std::clamp((u * 2.0f - 1.0f) * 32767.0f, -32767.0f, 32767.0f));
+            lg.screenY = static_cast<int16_t>(std::clamp((v * 2.0f - 1.0f) * 32767.0f, -32767.0f, 32767.0f));
+        }
+
+        if (state_.controllerConnected && controllerState_.GetButtonState(GVR_CONTROLLER_BUTTON_CLICK)) {
+            if (controllerState_.IsTouching()) {
+                auto tp = controllerState_.GetTouchPos();
+                if (tp.y < 0.22f) {
+                    lg.start = true;
+                } else if (tp.y > 0.78f) {
+                    lg.reload = true;
+                    lg.auxA = true;
+                } else if (tp.x < 0.22f) {
+                    lg.auxA = true;
+                } else if (tp.x > 0.78f) {
+                    lg.auxB = true;
+                } else {
+                    lg.trigger = true;
+                    if (lg.offscreen) lg.reload = true;
+                }
+            } else {
+                lg.trigger = true;
+                if (lg.offscreen) lg.reload = true;
+            }
+        }
+
+        // Also allow Xbox gamepad buttons alongside wand aiming.
+        if (gpMask & (1u << 2)) lg.select = true;
+        if (gpMask & (1u << 3)) lg.start = true;
+        if (gpMask & ((1u << 0) | (1u << 10))) {
+            lg.auxA = true;
+            lg.reload = true;
+        }
+        if (gpMask & ((1u << 1) | (1u << 11))) lg.auxB = true;
+
+        libretro_.setLightgunState(lg);
     }
 
     void handleMenuActions(const retro::MenuActions& actions) {
@@ -318,14 +502,23 @@ private:
             loadRomIndex(static_cast<size_t>(actions.loadRomIdx));
         }
         if (actions.saveSlot > 0) {
+            state_.activeSaveSlot = actions.saveSlot;
             bool ok = libretro_.saveState(actions.saveSlot);
-            vrMenu_.setStatus(ok ? ("Saved slot " + std::to_string(actions.saveSlot))
-                                 : ("Save failed (slot " + std::to_string(actions.saveSlot) + ")"));
+            std::string msg = ok ? ("Saved State Slot " + std::to_string(actions.saveSlot))
+                                 : ("Save Failed (Slot " + std::to_string(actions.saveSlot) + ")");
+            vrMenu_.setStatus(msg);
+            vrMenu_.showToast(msg);
         }
         if (actions.loadSlot > 0) {
+            state_.activeSaveSlot = actions.loadSlot;
             bool ok = libretro_.loadState(actions.loadSlot);
-            vrMenu_.setStatus(ok ? ("Loaded slot " + std::to_string(actions.loadSlot))
-                                 : ("No state in slot " + std::to_string(actions.loadSlot)));
+            std::string msg = ok ? ("Loaded State Slot " + std::to_string(actions.loadSlot))
+                                 : ("No State in Slot " + std::to_string(actions.loadSlot));
+            vrMenu_.setStatus(msg);
+            vrMenu_.showToast(msg);
+        }
+        if (actions.takeScreenshot) {
+            pendingScreenshot_ = true;
         }
         if (actions.resetGame) {
             libretro_.resetGame();
@@ -377,6 +570,13 @@ private:
             bool ok = libretro_.clearCoreOptionsGame();
             vrMenu_.setStatus(ok ? "Cleared game override" : "No game override to clear");
         }
+        if (actions.setPortIdx >= 0) {
+            libretro_.setPortDevice(static_cast<unsigned>(actions.setPortIdx),
+                                    actions.setPortDeviceId);
+            state_.lightgunMode = libretro_.isAnyPortLightgun();
+            vrMenu_.setStatus("Port " + std::to_string(actions.setPortIdx + 1) +
+                              (state_.lightgunMode ? " -> Lightgun" : " -> Gamepad"));
+        }
         if (actions.closeMenu) {
             state_.menuOpen = false;
         }
@@ -405,8 +605,12 @@ private:
         outScrollDeltaY = 0.0f;
         if (!controllerApi_) return;
         controllerState_.Update(*controllerApi_);
-        state_.controllerConnected =
-            (controllerState_.GetConnectionState() == GVR_CONTROLLER_CONNECTED);
+        bool nowConn = (controllerState_.GetConnectionState() == GVR_CONTROLLER_CONNECTED);
+        if (wandStatusInit_ && nowConn != state_.controllerConnected) {
+            vrMenu_.showToast(nowConn ? "Daydream Wand Connected" : "Daydream Wand Disconnected");
+        }
+        wandStatusInit_ = true;
+        state_.controllerConnected = nowConn;
 
         if (!state_.controllerConnected) {
             grabTarget_ = GrabTarget::NONE;
@@ -513,6 +717,31 @@ private:
                            state_.hitNormal,
                            state_.hitU,
                            state_.hitV);
+
+        // Refine ray intersection onto the curved CRT mesh surface (matches buildMeshes bulge).
+        if (state_.hitTv && state_.screenMode == retro::ScreenMode::CRT_TV) {
+            retro::Vec3 tvRight, tvUp, tvNorm;
+            retro::quadBasis(state_.tvYaw, state_.tvPitch, tvRight, tvUp, tvNorm);
+            for (int iter = 0; iter < 3; ++iter) {
+                float nx = state_.hitU * 2.0f - 1.0f;
+                float ny = (1.0f - state_.hitV) * 2.0f - 1.0f;
+                float bulge = 0.055f * (1.0f - 0.5f * (nx * nx + ny * ny)) * state_.tvScale;
+                retro::Vec3 curvedCenter = state_.tvCenter + tvNorm * bulge;
+                if (!retro::intersectRayOrientedQuad(
+                        state_.controllerRay,
+                        curvedCenter,
+                        state_.tvYaw,
+                        state_.tvPitch,
+                        state_.tvWidth * state_.tvScale,
+                        state_.tvHeight * state_.tvScale,
+                        state_.hitPoint,
+                        state_.hitNormal,
+                        state_.hitU,
+                        state_.hitV)) {
+                    break;
+                }
+            }
+        }
 
         // Grab start on touchpad click down:
         // - Menu title bar (top 11% of menu quad) grabs the menu.
@@ -631,10 +860,52 @@ private:
         }
     }
 
+    void captureScreenshot(const gvr::BufferViewport& viewport) {
+        gvr::Rectf uv = viewport.GetSourceUv();
+        int x = static_cast<int>(uv.left * renderSize_.width);
+        int y = static_cast<int>(uv.bottom * renderSize_.height);
+        int w = static_cast<int>((uv.right - uv.left) * renderSize_.width);
+        int h = static_cast<int>((uv.top - uv.bottom) * renderSize_.height);
+        if (w <= 0 || h <= 0) return;
+
+        std::vector<uint8_t> pixels(static_cast<size_t>(w) * h * 4);
+        glReadPixels(x, y, w, h, GL_RGBA, GL_UNSIGNED_BYTE, pixels.data());
+
+        auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(
+                      std::chrono::system_clock::now().time_since_epoch())
+                      .count();
+        std::string path = "/sdcard/RetroDaydream/screenshots/shot_" + std::to_string(ms) + ".png";
+        bool ok = retro::saveRgbaPng(path, pixels.data(), w, h, true);
+        if (ok) {
+            LOGI("Saved screenshot: %s (%dx%d)", path.c_str(), w, h);
+            vrMenu_.setStatus("Screenshot Saved");
+            vrMenu_.showToast("Screenshot Saved");
+        } else {
+            LOGE("Failed to save screenshot: %s", path.c_str());
+            vrMenu_.setStatus("Screenshot Failed");
+            vrMenu_.showToast("Screenshot Failed");
+        }
+    }
+
+    void renderEyeToast(gvr::Eye eye, const gvr::BufferViewport& viewport) {
+        gvr::Rectf uv = viewport.GetSourceUv();
+        int x = static_cast<int>(uv.left * renderSize_.width);
+        int y = static_cast<int>(uv.bottom * renderSize_.height);
+        int w = static_cast<int>((uv.right - uv.left) * renderSize_.width);
+        int h = static_cast<int>((uv.top - uv.bottom) * renderSize_.height);
+        glViewport(x, y, w, h);
+
+        gvr::Mat4f eyeFromHead = gvrApi_->GetEyeFromHeadMatrix(eye);
+        gvr::Mat4f projGvr = perspectiveFromView(viewport.GetSourceFov(), kZNear, kZFar);
+        retro::Mat4 eyeProjView = retro::multiply(toMat4(projGvr), toMat4(eyeFromHead));
+        renderer_.renderToastQuad(eyeProjView, vrMenu_.textureId());
+    }
+
     void renderEye(gvr::Eye eye,
                    const gvr::BufferViewport& viewport,
                    const gvr::Mat4f& headPose,
-                   float totalTime) {
+                   float totalTime,
+                   bool drawToast) {
         gvr::Rectf uv = viewport.GetSourceUv();
         int x = static_cast<int>(uv.left * renderSize_.width);
         int y = static_cast<int>(uv.bottom * renderSize_.height);
@@ -651,6 +922,9 @@ private:
         renderer_.renderEye(viewProj, state_, totalTime);
         if (state_.menuOpen) {
             renderer_.renderMenuQuad(viewProj, state_, vrMenu_.textureId());
+        } else if (drawToast) {
+            retro::Mat4 eyeProjView = retro::multiply(toMat4(projGvr), toMat4(eyeFromHead));
+            renderer_.renderToastQuad(eyeProjView, vrMenu_.textureId());
         }
     }
 
@@ -679,7 +953,12 @@ private:
     size_t currentRomIdx_ = 0;
 
     std::atomic<uint32_t> gamepadMask_{0};
+    uint32_t prevGpMask_ = 0;
     bool prevMenuComboHeld_ = false;
+    bool appPaused_ = false;
+    bool wasMenuPaused_ = false;
+    bool wandStatusInit_ = false;
+    bool pendingScreenshot_ = false;
 
     GrabTarget grabTarget_ = GrabTarget::NONE;
     float grabDistance_ = 2.0f;
@@ -753,6 +1032,17 @@ Java_com_retrodaydream_app_RetroDaydreamActivity_nativeSetGamepadMask(
         JNIEnv* /*env*/, jobject /*thiz*/, jlong nativeApp, jint mask) {
     if (nativeApp) {
         reinterpret_cast<RetroDaydreamApp*>(nativeApp)->setGamepadMask(static_cast<uint32_t>(mask));
+    }
+}
+
+JNIEXPORT void JNICALL
+Java_com_retrodaydream_app_RetroDaydreamActivity_nativeShowToast(
+        JNIEnv* env, jobject /*thiz*/, jlong nativeApp, jstring message) {
+    if (!nativeApp || !message) return;
+    const char* chars = env->GetStringUTFChars(message, nullptr);
+    if (chars) {
+        reinterpret_cast<RetroDaydreamApp*>(nativeApp)->showToast(chars);
+        env->ReleaseStringUTFChars(message, chars);
     }
 }
 

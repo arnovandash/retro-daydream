@@ -213,6 +213,42 @@ bool LibretroHost::clearCoreOptionsGame() {
     return std::remove(path.c_str()) == 0;
 }
 
+std::vector<ControllerDeviceOption> LibretroHost::getPortDevices(unsigned port) const {
+    if (port > 1) return {};
+    std::lock_guard<std::mutex> lock(controllerMutex_);
+    return portDevices_[port];
+}
+
+unsigned LibretroHost::getSelectedPortDevice(unsigned port) const {
+    if (port > 1) return RETRO_DEVICE_JOYPAD;
+    std::lock_guard<std::mutex> lock(controllerMutex_);
+    return selectedPortDevice_[port];
+}
+
+void LibretroHost::setPortDevice(unsigned port, unsigned deviceId) {
+    if (port > 1) return;
+    {
+        std::lock_guard<std::mutex> lock(controllerMutex_);
+        selectedPortDevice_[port] = deviceId;
+    }
+    if (loaded_.load() && fnSetControllerPort_) {
+        std::lock_guard<std::mutex> lock(runMutex_);
+        fnSetControllerPort_(port, deviceId);
+        LOGI("Set port %u device = %u", port, deviceId);
+    }
+}
+
+bool LibretroHost::isAnyPortLightgun() const {
+    std::lock_guard<std::mutex> lock(controllerMutex_);
+    return ((selectedPortDevice_[0] & RETRO_DEVICE_MASK) == RETRO_DEVICE_LIGHTGUN) ||
+           ((selectedPortDevice_[1] & RETRO_DEVICE_MASK) == RETRO_DEVICE_LIGHTGUN);
+}
+
+void LibretroHost::setLightgunState(const LightgunState& lg) {
+    std::lock_guard<std::mutex> lock(lightgunMutex_);
+    lightgunState_ = lg;
+}
+
 bool LibretroHost::loadGame(const std::string& corePath, const std::string& romPath) {
     unload();
     sInstance_ = this;
@@ -263,6 +299,13 @@ bool LibretroHost::loadGame(const std::string& corePath, const std::string& romP
     {
         std::lock_guard<std::mutex> lock(optionsMutex_);
         options_.clear();
+    }
+    {
+        std::lock_guard<std::mutex> lock(controllerMutex_);
+        portDevices_[0].clear();
+        portDevices_[1].clear();
+        selectedPortDevice_[0] = RETRO_DEVICE_JOYPAD;
+        selectedPortDevice_[1] = RETRO_DEVICE_JOYPAD;
     }
     varsUpdated_.store(false);
 
@@ -677,6 +720,23 @@ bool LibretroHost::envCallback(unsigned cmd, void* data) {
             }
             return false;
         }
+        case RETRO_ENVIRONMENT_SET_CONTROLLER_INFO: {
+            if (!data) return false;
+            const auto* info = reinterpret_cast<const struct retro_controller_info*>(data);
+            std::lock_guard<std::mutex> lock(self->controllerMutex_);
+            for (unsigned p = 0; p < 2; ++p) {
+                if (!info[p].types || info[p].num_types == 0) break;
+                self->portDevices_[p].clear();
+                for (unsigned i = 0; i < info[p].num_types; ++i) {
+                    if (info[p].types[i].desc) {
+                        self->portDevices_[p].push_back({info[p].types[i].desc, info[p].types[i].id});
+                        LOGI("  Port %u option: '%s' (id=%u)", p + 1, info[p].types[i].desc, info[p].types[i].id);
+                    }
+                }
+                LOGI("Port %u controller info: %zu device(s)", p + 1, self->portDevices_[p].size());
+            }
+            return true;
+        }
         case RETRO_ENVIRONMENT_GET_LOG_INTERFACE: {
             if (!data) return false;
             auto* cb = reinterpret_cast<struct retro_log_callback*>(data);
@@ -766,10 +826,49 @@ void LibretroHost::inputPollCallback() {}
 
 int16_t LibretroHost::inputStateCallback(unsigned port, unsigned device, unsigned /*index*/, unsigned id) {
     auto* self = sInstance_;
-    if (!self || port != 0 || device != RETRO_DEVICE_JOYPAD) return 0;
-    if (id >= 16) return 0;
-    uint32_t mask = self->joypadMask_.load(std::memory_order_relaxed);
-    return (mask & (1u << id)) ? 1 : 0;
+    if (!self) return 0;
+
+    if ((device & RETRO_DEVICE_MASK) == RETRO_DEVICE_JOYPAD) {
+        if (id >= 16) return 0;
+        bool p0Lg = false;
+        bool p1Lg = false;
+        {
+            std::lock_guard<std::mutex> lock(self->controllerMutex_);
+            p0Lg = (self->selectedPortDevice_[0] & RETRO_DEVICE_MASK) == RETRO_DEVICE_LIGHTGUN;
+            p1Lg = (self->selectedPortDevice_[1] & RETRO_DEVICE_MASK) == RETRO_DEVICE_LIGHTGUN;
+        }
+        bool routeToPort = (port == 0 && !p0Lg) || (port == 1 && p0Lg && !p1Lg);
+        if (!routeToPort) return 0;
+        uint32_t mask = self->joypadMask_.load(std::memory_order_relaxed);
+        return (mask & (1u << id)) ? 1 : 0;
+    }
+
+    if ((device & RETRO_DEVICE_MASK) == RETRO_DEVICE_LIGHTGUN) {
+        if (port > 1) return 0;
+        LightgunState lg;
+        {
+            std::lock_guard<std::mutex> lock(self->lightgunMutex_);
+            lg = self->lightgunState_;
+        }
+        uint32_t mask = self->joypadMask_.load(std::memory_order_relaxed);
+        switch (id) {
+            case RETRO_DEVICE_ID_LIGHTGUN_SCREEN_X: return lg.screenX;
+            case RETRO_DEVICE_ID_LIGHTGUN_SCREEN_Y: return lg.screenY;
+            case RETRO_DEVICE_ID_LIGHTGUN_IS_OFFSCREEN: return lg.offscreen ? 1 : 0;
+            case RETRO_DEVICE_ID_LIGHTGUN_TRIGGER: return lg.trigger ? 1 : 0;
+            case RETRO_DEVICE_ID_LIGHTGUN_RELOAD: return lg.reload ? 1 : 0;
+            case RETRO_DEVICE_ID_LIGHTGUN_AUX_A: return lg.auxA ? 1 : 0;
+            case RETRO_DEVICE_ID_LIGHTGUN_AUX_B: return lg.auxB ? 1 : 0;
+            case RETRO_DEVICE_ID_LIGHTGUN_START: return lg.start ? 1 : 0;
+            case RETRO_DEVICE_ID_LIGHTGUN_SELECT: return lg.select ? 1 : 0;
+            case RETRO_DEVICE_ID_LIGHTGUN_DPAD_UP: return (mask & (1u << 4)) ? 1 : 0;
+            case RETRO_DEVICE_ID_LIGHTGUN_DPAD_DOWN: return (mask & (1u << 5)) ? 1 : 0;
+            case RETRO_DEVICE_ID_LIGHTGUN_DPAD_LEFT: return (mask & (1u << 6)) ? 1 : 0;
+            case RETRO_DEVICE_ID_LIGHTGUN_DPAD_RIGHT: return (mask & (1u << 7)) ? 1 : 0;
+            default: return 0;
+        }
+    }
+    return 0;
 }
 
 void LibretroHost::logCallback(enum retro_log_level level, const char* fmt, ...) {

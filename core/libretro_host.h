@@ -21,6 +21,23 @@ struct CoreOption {
     int selectedIdx = 0;
 };
 
+struct ControllerDeviceOption {
+    std::string desc;
+    unsigned id = 0;
+};
+
+struct LightgunState {
+    int16_t screenX = 0;
+    int16_t screenY = 0;
+    bool offscreen = true;
+    bool trigger = false;
+    bool reload = false;
+    bool auxA = false;
+    bool auxB = false;
+    bool start = false;
+    bool select = false;
+};
+
 class LibretroHost {
 public:
     LibretroHost() = default;
@@ -39,6 +56,12 @@ public:
     bool saveCoreOptionsGlobal();
     bool saveCoreOptionsGame();
     bool clearCoreOptionsGame();
+
+    std::vector<ControllerDeviceOption> getPortDevices(unsigned port) const;
+    unsigned getSelectedPortDevice(unsigned port) const;
+    void setPortDevice(unsigned port, unsigned deviceId);
+    bool isAnyPortLightgun() const;
+    void setLightgunState(const LightgunState& lg);
 
     bool loadGame(const std::string& corePath, const std::string& romPath);
     void unload();
@@ -109,6 +132,13 @@ private:
     mutable std::mutex optionsMutex_;
     std::vector<CoreOption> options_;
     std::atomic<bool> varsUpdated_{false};
+
+    mutable std::mutex controllerMutex_;
+    std::vector<ControllerDeviceOption> portDevices_[2];
+    unsigned selectedPortDevice_[2] = {RETRO_DEVICE_JOYPAD, RETRO_DEVICE_JOYPAD};
+
+    mutable std::mutex lightgunMutex_;
+    LightgunState lightgunState_;
 
     retro_pixel_format pixelFormat_ = RETRO_PIXEL_FORMAT_0RGB1555;
     double fps_ = 60.0;

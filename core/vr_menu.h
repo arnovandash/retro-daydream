@@ -1,6 +1,7 @@
 #pragma once
 
 #include <cstdint>
+#include <mutex>
 #include <string>
 #include <vector>
 
@@ -23,6 +24,7 @@ struct MenuActions {
     int loadProfileSlot = -1;
     int setDefaultProfileSlot = -1;
     bool resetGame = false;
+    bool takeScreenshot = false;
     bool closeMenu = false;
     bool envModeChanged = false;
     bool recenterTv = false;
@@ -31,6 +33,8 @@ struct MenuActions {
     bool saveCoreDefaults = false;
     bool saveGameOverride = false;
     bool clearGameOverride = false;
+    int setPortIdx = -1;
+    unsigned setPortDeviceId = 0;
 };
 
 class VrMenu {
@@ -48,12 +52,19 @@ public:
     void destroy();
 
     void setStatus(const std::string& msg);
+    void showToast(const std::string& msg, float durationSec = 2.6f);
+    bool hasActiveToast() const;
+    void renderToastToTexture(float dt);
 
     MenuActions renderToTexture(
         AppState& state,
         const std::vector<MenuRomItem>& roms,
         int activeRomIdx,
         const std::vector<CoreOption>& coreOptions,
+        const std::vector<ControllerDeviceOption>& port0Devices,
+        unsigned port0Selected,
+        const std::vector<ControllerDeviceOption>& port1Devices,
+        unsigned port1Selected,
         uint32_t gamepadMask,
         bool pointerActive,
         float pointerU,
@@ -72,6 +83,10 @@ private:
 
     std::string statusMsg_ = "Ready";
     float statusTimer_ = 0.0f;
+
+    mutable std::mutex toastMutex_;
+    std::string toastMsg_;
+    float toastTimer_ = 0.0f;
 };
 
 }  // namespace retro

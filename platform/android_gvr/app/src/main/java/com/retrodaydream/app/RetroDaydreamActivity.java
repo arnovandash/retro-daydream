@@ -1,6 +1,11 @@
 package com.retrodaydream.app;
 
 import android.app.Activity;
+import android.bluetooth.BluetoothDevice;
+import android.content.BroadcastReceiver;
+import android.content.Context;
+import android.content.Intent;
+import android.content.IntentFilter;
 import android.opengl.GLSurfaceView;
 import android.os.Bundle;
 import android.view.InputDevice;
@@ -42,6 +47,23 @@ public class RetroDaydreamActivity extends Activity {
 
     private int keyMask = 0;
     private int axisMask = 0;
+
+    private final BroadcastReceiver btReceiver = new BroadcastReceiver() {
+        @Override
+        public void onReceive(Context context, Intent intent) {
+            if (nativeApp == 0 || intent == null) return;
+            String action = intent.getAction();
+            BluetoothDevice dev = intent.getParcelableExtra(BluetoothDevice.EXTRA_DEVICE);
+            String name = (dev != null && dev.getName() != null && !dev.getName().isEmpty())
+                    ? dev.getName()
+                    : "Bluetooth Device";
+            if (BluetoothDevice.ACTION_ACL_CONNECTED.equals(action)) {
+                nativeShowToast(nativeApp, "BT Connected: " + name);
+            } else if (BluetoothDevice.ACTION_ACL_DISCONNECTED.equals(action)) {
+                nativeShowToast(nativeApp, "BT Disconnected: " + name);
+            }
+        }
+    };
 
     private final Runnable pauseNativeRunnable = new Runnable() {
         @Override
@@ -105,6 +127,11 @@ public class RetroDaydreamActivity extends Activity {
 
         AndroidCompat.setVrModeEnabled(this, true);
         AndroidCompat.setSustainedPerformanceMode(this, true);
+
+        IntentFilter btFilter = new IntentFilter();
+        btFilter.addAction(BluetoothDevice.ACTION_ACL_CONNECTED);
+        btFilter.addAction(BluetoothDevice.ACTION_ACL_DISCONNECTED);
+        registerReceiver(btReceiver, btFilter);
     }
 
     @Override
@@ -200,6 +227,9 @@ public class RetroDaydreamActivity extends Activity {
 
     @Override
     protected void onDestroy() {
+        try {
+            unregisterReceiver(btReceiver);
+        } catch (IllegalArgumentException ignored) {}
         super.onDestroy();
         gvrLayout.shutdown();
         nativeOnDestroy(nativeApp);
@@ -235,4 +265,5 @@ public class RetroDaydreamActivity extends Activity {
     private native void nativeOnSurfaceCreated(long nativeApp);
     private native void nativeOnDrawFrame(long nativeApp);
     private native void nativeSetGamepadMask(long nativeApp, int mask);
+    private native void nativeShowToast(long nativeApp, String message);
 }

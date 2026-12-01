@@ -687,56 +687,67 @@ void SceneRenderer::renderEye(const Mat4& viewProj, const AppState& state, float
     }
 
     if (state.controllerConnected) {
-        bool onHandle = (state.hitYawHandle || state.hitPitchHandle);
-        bool hasHit = state.hitMenu || onHandle || state.hitTv;
-        Vec3 hitPos = state.hitMenu ? state.menuHitPoint : (onHandle ? state.handleHitPoint : state.hitPoint);
-        Vec3 endPt = hasHit
-            ? hitPos
-            : (state.controllerRay.origin + state.controllerRay.dir * 4.5f);
+        bool hideForLightgun = state.lightgunMode && !state.menuOpen && !state.tvMoveMode && !state.lightgunCrosshair;
+        bool lgActive = state.lightgunMode && !state.menuOpen && !state.tvMoveMode;
 
-        float lineVerts[6] = {
-            state.controllerRay.origin.x, state.controllerRay.origin.y, state.controllerRay.origin.z,
-            endPt.x, endPt.y, endPt.z,
-        };
+        if (!hideForLightgun) {
+            bool onHandle = (state.hitYawHandle || state.hitPitchHandle);
+            bool hasHit = state.hitMenu || onHandle || state.hitTv;
+            Vec3 hitPos = state.hitMenu ? state.menuHitPoint : (onHandle ? state.handleHitPoint : state.hitPoint);
 
-        glUseProgram(solidProg_);
-        glUniformMatrix4fv(solidMvpLoc_, 1, GL_FALSE, viewProj.m);
-        if (state.grabbing) {
-            glUniform4f(solidColorLoc_, 1.0f, 0.65f, 0.15f, 0.95f);
-        } else if (state.triggerPulse > 0.0f) {
-            glUniform4f(solidColorLoc_, 0.3f, 1.0f, 0.45f, 0.95f);
-        } else {
-            glUniform4f(solidColorLoc_, 0.35f, 0.75f, 1.0f, 0.75f);
-        }
-        glBindVertexArray(lineVao_);
-        glBindBuffer(GL_ARRAY_BUFFER, lineVbo_);
-        glBufferSubData(GL_ARRAY_BUFFER, 0, sizeof(lineVerts), lineVerts);
-        glLineWidth(3.0f);
-        glDrawArrays(GL_LINES, 0, 2);
-
-        if (hasHit) {
             bool onMenu = state.hitMenu;
-            float sz = (state.triggerPulse > 0.0f || state.grabbing) ? 0.028f : 0.015f;
-            float zOffset = onMenu ? 0.015f : (onHandle ? 0.035f : (0.065f * state.tvScale));
+            float zOffset = onMenu ? 0.006f
+                                   : (onHandle ? (0.032f * state.tvScale) : 0.004f);
             Vec3 hitNorm = onMenu ? state.menuHitNormal : (onHandle ? state.handleHitNormal : state.hitNormal);
             Vec3 retPos = hitPos + hitNorm * zOffset;
-            float retYaw = onMenu ? state.menuYaw : state.tvYaw;
-            float retPitch = onMenu ? state.menuPitch : state.tvPitch;
-            Mat4 retRot = multiply(Mat4::rotationY(retYaw), Mat4::rotationX(retPitch));
-            Mat4 retModel = multiply(
-                Mat4::translation(retPos.x, retPos.y, retPos.z),
-                multiply(retRot, Mat4::scale(sz, sz, 1.0f)));
-            Mat4 retMvp = multiply(viewProj, retModel);
-            glUniformMatrix4fv(solidMvpLoc_, 1, GL_FALSE, retMvp.m);
+            Vec3 endPt = hasHit
+                ? retPos
+                : (state.controllerRay.origin + state.controllerRay.dir * 4.5f);
+
+            float lineVerts[6] = {
+                state.controllerRay.origin.x, state.controllerRay.origin.y, state.controllerRay.origin.z,
+                endPt.x, endPt.y, endPt.z,
+            };
+
+            glUseProgram(solidProg_);
+            glUniformMatrix4fv(solidMvpLoc_, 1, GL_FALSE, viewProj.m);
             if (state.grabbing) {
-                glUniform4f(solidColorLoc_, 1.0f, 0.65f, 0.15f, 1.0f);
+                glUniform4f(solidColorLoc_, 1.0f, 0.65f, 0.15f, 0.95f);
             } else if (state.triggerPulse > 0.0f) {
-                glUniform4f(solidColorLoc_, 1.0f, 0.95f, 0.25f, 1.0f);
+                glUniform4f(solidColorLoc_, 0.3f, 1.0f, 0.45f, 0.95f);
+            } else if (lgActive) {
+                glUniform4f(solidColorLoc_, 1.0f, 0.2f, 0.25f, 0.45f);
             } else {
-                glUniform4f(solidColorLoc_, 0.2f, 0.9f, 1.0f, 0.95f);
+                glUniform4f(solidColorLoc_, 0.35f, 0.75f, 1.0f, 0.75f);
             }
-            glBindVertexArray(reticleVao_);
-            glDrawArrays(GL_TRIANGLES, 0, 6);
+            glBindVertexArray(lineVao_);
+            glBindBuffer(GL_ARRAY_BUFFER, lineVbo_);
+            glBufferSubData(GL_ARRAY_BUFFER, 0, sizeof(lineVerts), lineVerts);
+            glLineWidth(3.0f);
+            glDrawArrays(GL_LINES, 0, 2);
+
+            if (hasHit) {
+                float sz = (state.triggerPulse > 0.0f || state.grabbing) ? 0.024f : 0.013f;
+                float retYaw = onMenu ? state.menuYaw : state.tvYaw;
+                float retPitch = onMenu ? state.menuPitch : state.tvPitch;
+                Mat4 retRot = multiply(Mat4::rotationY(retYaw), Mat4::rotationX(retPitch));
+                Mat4 retModel = multiply(
+                    Mat4::translation(retPos.x, retPos.y, retPos.z),
+                    multiply(retRot, Mat4::scale(sz, sz, 1.0f)));
+                Mat4 retMvp = multiply(viewProj, retModel);
+                glUniformMatrix4fv(solidMvpLoc_, 1, GL_FALSE, retMvp.m);
+                if (state.grabbing) {
+                    glUniform4f(solidColorLoc_, 1.0f, 0.65f, 0.15f, 1.0f);
+                } else if (state.triggerPulse > 0.0f) {
+                    glUniform4f(solidColorLoc_, 1.0f, 0.95f, 0.25f, 1.0f);
+                } else if (lgActive) {
+                    glUniform4f(solidColorLoc_, 1.0f, 0.15f, 0.2f, 0.95f);
+                } else {
+                    glUniform4f(solidColorLoc_, 0.2f, 0.9f, 1.0f, 0.95f);
+                }
+                glBindVertexArray(reticleVao_);
+                glDrawArrays(GL_TRIANGLES, 0, 6);
+            }
         }
     }
 
@@ -759,6 +770,25 @@ void SceneRenderer::renderMenuQuad(const Mat4& viewProj, const AppState& state, 
     glBindVertexArray(uiQuadVao_);
     glDrawArrays(GL_TRIANGLES, 0, 6);
     glBindVertexArray(0);
+}
+
+void SceneRenderer::renderToastQuad(const Mat4& eyeProjView, unsigned int texId) {
+    if (!texId || !uiProg_) return;
+    Mat4 model = multiply(
+        Mat4::translation(0.0f, -0.18f, -1.25f),
+        Mat4::scale(0.95f, 0.71f, 1.0f));
+    Mat4 mvp = multiply(eyeProjView, model);
+
+    glDisable(GL_DEPTH_TEST);
+    glUseProgram(uiProg_);
+    glUniformMatrix4fv(uiMvpLoc_, 1, GL_FALSE, mvp.m);
+    glActiveTexture(GL_TEXTURE0);
+    glBindTexture(GL_TEXTURE_2D, texId);
+    glUniform1i(uiTexLoc_, 0);
+    glBindVertexArray(uiQuadVao_);
+    glDrawArrays(GL_TRIANGLES, 0, 6);
+    glBindVertexArray(0);
+    glEnable(GL_DEPTH_TEST);
 }
 
 }  // namespace retro
