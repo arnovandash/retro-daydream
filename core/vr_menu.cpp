@@ -422,6 +422,8 @@ MenuActions VrMenu::renderToTexture(
                 ImGui::Checkbox("CRT Scanlines", &state.crtScanlines);
                 ImGui::SameLine();
                 ImGui::Checkbox("Face Me on Drag", &state.faceOnDrag);
+                ImGui::Checkbox("Spatial Audio (TV-Anchored)", &state.spatialAudio);
+                ImGui::SameLine();
                 ImGui::Checkbox("TV Move / Rotate Mode (Outside Menu)", &state.tvMoveMode);
 
                 float horizDist = std::hypot(state.tvCenter.x, state.tvCenter.z);

@@ -26,6 +26,7 @@ bool saveRoomProfile(const std::string& path, const AppState& state) {
     f << "envMode=" << static_cast<int>(state.envMode) << "\n"
       << "screenMode=" << static_cast<int>(state.screenMode) << "\n"
       << "crtScanlines=" << (state.crtScanlines ? 1 : 0) << "\n"
+      << "spatialAudio=" << (state.spatialAudio ? 1 : 0) << "\n"
       << "faceOnDrag=" << (state.faceOnDrag ? 1 : 0) << "\n"
       << "tvCenter.x=" << state.tvCenter.x << "\n"
       << "tvCenter.y=" << state.tvCenter.y << "\n"
@@ -60,6 +61,8 @@ bool loadRoomProfile(const std::string& path, AppState& state) {
             if (s >= 0 && s <= 2) state.screenMode = static_cast<ScreenMode>(s);
         } else if (k == "crtScanlines") {
             state.crtScanlines = (std::atoi(v.c_str()) != 0);
+        } else if (k == "spatialAudio") {
+            state.spatialAudio = (std::atoi(v.c_str()) != 0);
         } else if (k == "faceOnDrag") {
             state.faceOnDrag = (std::atoi(v.c_str()) != 0);
         } else if (k == "tvCenter.x") {

@@ -308,6 +308,8 @@ bool LibretroHost::loadGame(const std::string& corePath, const std::string& romP
         selectedPortDevice_[1] = RETRO_DEVICE_JOYPAD;
     }
     varsUpdated_.store(false);
+    loggedFirstLightgunPoll_.store(false);
+    prevLoggedTrigger_.store(false);
 
     pixelFormat_ = RETRO_PIXEL_FORMAT_0RGB1555;
     std::memset(&sysInfo_, 0, sizeof(sysInfo_));
@@ -672,9 +674,13 @@ bool LibretroHost::envCallback(unsigned cmd, void* data) {
                 }
             }
 
-            // Built-in default: show PS1 BIOS boot logo when BIOS is present.
+            // Built-in defaults: show PS1 BIOS boot logo and enable Genesis Plus GX lightgun mode + crosshair.
             for (auto& opt : self->options_) {
                 if (opt.key == "pcsx_rearmed_show_bios_bootlogo") {
+                    selectValue(opt, "enabled");
+                } else if (opt.key == "genesis_plus_gx_gun_input") {
+                    selectValue(opt, "lightgun");
+                } else if (opt.key == "genesis_plus_gx_gun_cursor") {
                     selectValue(opt, "enabled");
                 }
             }
@@ -844,11 +850,23 @@ int16_t LibretroHost::inputStateCallback(unsigned port, unsigned device, unsigne
     }
 
     if ((device & RETRO_DEVICE_MASK) == RETRO_DEVICE_LIGHTGUN) {
-        if (port > 1) return 0;
+        if (port > 1) {
+            return (id == RETRO_DEVICE_ID_LIGHTGUN_IS_OFFSCREEN) ? 1 : 0;
+        }
         LightgunState lg;
         {
             std::lock_guard<std::mutex> lock(self->lightgunMutex_);
             lg = self->lightgunState_;
+        }
+        if (!self->loggedFirstLightgunPoll_.exchange(true)) {
+            LOGI("Lightgun poll active: port=%u device=%u id=%u", port, device, id);
+        }
+        if (id == RETRO_DEVICE_ID_LIGHTGUN_TRIGGER) {
+            bool prevTrig = self->prevLoggedTrigger_.exchange(lg.trigger);
+            if (lg.trigger && !prevTrig) {
+                LOGI("Lightgun trigger DOWN: port=%u x=%d y=%d offscreen=%d start=%d",
+                     port, lg.screenX, lg.screenY, lg.offscreen ? 1 : 0, lg.start ? 1 : 0);
+            }
         }
         uint32_t mask = self->joypadMask_.load(std::memory_order_relaxed);
         switch (id) {
@@ -865,6 +883,25 @@ int16_t LibretroHost::inputStateCallback(unsigned port, unsigned device, unsigne
             case RETRO_DEVICE_ID_LIGHTGUN_DPAD_DOWN: return (mask & (1u << 5)) ? 1 : 0;
             case RETRO_DEVICE_ID_LIGHTGUN_DPAD_LEFT: return (mask & (1u << 6)) ? 1 : 0;
             case RETRO_DEVICE_ID_LIGHTGUN_DPAD_RIGHT: return (mask & (1u << 7)) ? 1 : 0;
+            default: return 0;
+        }
+    }
+
+    if ((device & RETRO_DEVICE_MASK) == RETRO_DEVICE_POINTER) {
+        if (port > 1) return 0;
+        LightgunState lg;
+        {
+            std::lock_guard<std::mutex> lock(self->lightgunMutex_);
+            lg = self->lightgunState_;
+        }
+        if (!self->loggedFirstLightgunPoll_.exchange(true)) {
+            LOGI("Pointer poll active: port=%u device=%u id=%u", port, device, id);
+        }
+        switch (id) {
+            case RETRO_DEVICE_ID_POINTER_X: return lg.offscreen ? 0 : lg.screenX;
+            case RETRO_DEVICE_ID_POINTER_Y: return lg.offscreen ? 0 : lg.screenY;
+            case RETRO_DEVICE_ID_POINTER_PRESSED: return lg.trigger ? 1 : 0;
+            case RETRO_DEVICE_ID_POINTER_COUNT: return lg.trigger ? 1 : 0;
             default: return 0;
         }
     }

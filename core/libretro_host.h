@@ -139,6 +139,8 @@ private:
 
     mutable std::mutex lightgunMutex_;
     LightgunState lightgunState_;
+    std::atomic<bool> loggedFirstLightgunPoll_{false};
+    std::atomic<bool> prevLoggedTrigger_{false};
 
     retro_pixel_format pixelFormat_ = RETRO_PIXEL_FORMAT_0RGB1555;
     double fps_ = 60.0;

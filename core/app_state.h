@@ -22,6 +22,7 @@ struct AppState {
     ScreenMode screenMode = ScreenMode::CRT_TV;
     bool seeThroughSupported = false;
     bool crtScanlines = false;
+    bool spatialAudio = true;
 
     // Virtual 4:3 CRT TV / Projector placement in world space (meters).
     Vec3 tvCenter = {0.0f, 0.05f, -2.2f};

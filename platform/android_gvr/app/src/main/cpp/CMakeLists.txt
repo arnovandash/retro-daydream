@@ -13,6 +13,7 @@ set_target_properties(gvr PROPERTIES
 add_library(retro_daydream_jni SHARED
     gvr_bridge.cpp
     opensl_audio.cpp
+    "${REPO_ROOT}/core/app_controller.cpp"
     "${REPO_ROOT}/core/scene_renderer.cpp"
     "${REPO_ROOT}/core/libretro_host.cpp"
     "${REPO_ROOT}/core/vr_menu.cpp"
