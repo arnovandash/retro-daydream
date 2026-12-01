@@ -5,6 +5,7 @@
 #include <vector>
 
 #include "app_state.h"
+#include "libretro_host.h"
 
 namespace retro {
 
@@ -18,10 +19,18 @@ struct MenuActions {
     bool rescanRoms = false;
     int saveSlot = -1;
     int loadSlot = -1;
+    int saveProfileSlot = -1;
+    int loadProfileSlot = -1;
+    int setDefaultProfileSlot = -1;
     bool resetGame = false;
     bool closeMenu = false;
     bool envModeChanged = false;
     bool recenterTv = false;
+    std::string setOptKey;
+    int setOptValIdx = -1;
+    bool saveCoreDefaults = false;
+    bool saveGameOverride = false;
+    bool clearGameOverride = false;
 };
 
 class VrMenu {
@@ -44,12 +53,14 @@ public:
         AppState& state,
         const std::vector<MenuRomItem>& roms,
         int activeRomIdx,
+        const std::vector<CoreOption>& coreOptions,
         uint32_t gamepadMask,
         bool pointerActive,
         float pointerU,
         float pointerV,
         bool pointerDown,
         bool isGrabbing,
+        float scrollDeltaY,
         float dt);
 
     unsigned int textureId() const { return tex_; }

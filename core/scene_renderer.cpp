@@ -93,6 +93,7 @@ const char* kFloorFragSrc = R"(#version 300 es
 precision mediump float;
 in vec3 vWorld;
 uniform float uGlow;
+uniform float uNeon;
 out vec4 fragColor;
 
 void main() {
@@ -105,9 +106,10 @@ void main() {
     float distOrigin = length(vWorld.xz);
     float fade = clamp(1.0 - distOrigin / 10.0, 0.0, 1.0);
 
-    vec3 base = vec3(0.025, 0.027, 0.036);
-    vec3 gridCol = vec3(0.08, 0.10, 0.15) * line * 0.45;
-    vec3 glowCol = vec3(0.35, 0.45, 0.65) * bounce;
+    vec3 base = mix(vec3(0.025, 0.027, 0.036), vec3(0.035, 0.018, 0.065), uNeon);
+    vec3 neonGrid = mix(vec3(0.0, 0.85, 1.0), vec3(1.0, 0.18, 0.58), clamp((vWorld.x + 3.0) / 6.0, 0.0, 1.0));
+    vec3 gridCol = mix(vec3(0.08, 0.10, 0.15) * 0.45, neonGrid * 0.35, uNeon) * line;
+    vec3 glowCol = mix(vec3(0.35, 0.45, 0.65), vec3(0.85, 0.25, 0.75), uNeon) * bounce;
     fragColor = vec4((base + gridCol + glowCol) * fade, 1.0);
 }
 )";
@@ -180,6 +182,10 @@ void SceneRenderer::destroy() {
     delVao(bezelVao_); delBuf(bezelVbo_); delBuf(bezelIbo_);
     delVao(floorVao_); delBuf(floorVbo_);
     delVao(roomVao_); delBuf(roomVbo_);
+    delVao(neonRoomVao_); delBuf(neonRoomVbo_);
+    delVao(neonPinkVao_); delBuf(neonPinkVbo_);
+    delVao(neonCyanVao_); delBuf(neonCyanVbo_);
+    delVao(handleVao_); delBuf(handleVbo_); delBuf(handleIbo_);
     delVao(lineVao_); delBuf(lineVbo_);
     delVao(reticleVao_); delBuf(reticleVbo_);
 
@@ -210,6 +216,7 @@ bool SceneRenderer::buildShaders() {
 
     floorMvpLoc_ = glGetUniformLocation(floorProg_, "uMvp");
     floorGlowLoc_ = glGetUniformLocation(floorProg_, "uGlow");
+    floorNeonLoc_ = glGetUniformLocation(floorProg_, "uNeon");
     return true;
 }
 
@@ -374,6 +381,109 @@ void SceneRenderer::buildMeshes() {
     glEnableVertexAttribArray(1);
     glVertexAttribPointer(1, 2, GL_FLOAT, GL_FALSE, sizeof(VertUv), reinterpret_cast<void*>(3 * sizeof(float)));
 
+    // 9. Unit box (-0.5..0.5) for 3D Yaw / Pitch handles.
+    const float hVerts[] = {
+        -0.5f, -0.5f,  0.5f,   0.5f, -0.5f,  0.5f,   0.5f,  0.5f,  0.5f,  -0.5f,  0.5f,  0.5f,
+        -0.5f, -0.5f, -0.5f,   0.5f, -0.5f, -0.5f,   0.5f,  0.5f, -0.5f,  -0.5f,  0.5f, -0.5f,
+    };
+    const uint16_t hIdx[] = {
+        0, 1, 2,  0, 2, 3,
+        4, 6, 5,  4, 7, 6,
+        0, 4, 5,  0, 5, 1,
+        3, 2, 6,  3, 6, 7,
+        0, 3, 7,  0, 7, 4,
+        1, 5, 6,  1, 6, 2,
+    };
+    glGenVertexArrays(1, &handleVao_);
+    glGenBuffers(1, &handleVbo_);
+    glGenBuffers(1, &handleIbo_);
+    glBindVertexArray(handleVao_);
+    glBindBuffer(GL_ARRAY_BUFFER, handleVbo_);
+    glBufferData(GL_ARRAY_BUFFER, sizeof(hVerts), hVerts, GL_STATIC_DRAW);
+    glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, handleIbo_);
+    glBufferData(GL_ELEMENT_ARRAY_BUFFER, sizeof(hIdx), hIdx, GL_STATIC_DRAW);
+    glEnableVertexAttribArray(0);
+    glVertexAttribPointer(0, 3, GL_FLOAT, GL_FALSE, 3 * sizeof(float), nullptr);
+
+    // 10. Procedural Neon Bedroom (walls/ceiling + furniture + pink/cyan LED strips).
+    auto appendBox = [](std::vector<float>& out,
+                        float x0, float y0, float z0,
+                        float x1, float y1, float z1) {
+        auto tri = [&](float ax, float ay, float az,
+                       float bx, float by, float bz,
+                       float cx, float cy, float cz) {
+            out.push_back(ax); out.push_back(ay); out.push_back(az);
+            out.push_back(bx); out.push_back(by); out.push_back(bz);
+            out.push_back(cx); out.push_back(cy); out.push_back(cz);
+        };
+        auto quad = [&](float ax, float ay, float az,
+                        float bx, float by, float bz,
+                        float cx, float cy, float cz,
+                        float dx, float dy, float dz) {
+            tri(ax, ay, az, bx, by, bz, cx, cy, cz);
+            tri(ax, ay, az, cx, cy, cz, dx, dy, dz);
+        };
+        quad(x0, y0, z1, x1, y0, z1, x1, y1, z1, x0, y1, z1);  // +Z
+        quad(x1, y0, z0, x0, y0, z0, x0, y1, z0, x1, y1, z0);  // -Z
+        quad(x0, y0, z0, x0, y0, z1, x0, y1, z1, x0, y1, z0);  // -X
+        quad(x1, y0, z1, x1, y0, z0, x1, y1, z0, x1, y1, z1);  // +X
+        quad(x0, y1, z1, x1, y1, z1, x1, y1, z0, x0, y1, z0);  // +Y
+        quad(x0, y0, z0, x1, y0, z0, x1, y0, z1, x0, y0, z1);  // -Y
+    };
+
+    std::vector<float> nRoom;
+    // Room walls & ceiling (3.6m half-width, y=-1.25..2.2, z=-3.6..2.8)
+    appendBox(nRoom, -3.6f, -1.25f, -3.65f,  3.6f, 2.2f, -3.55f);  // Back wall
+    appendBox(nRoom, -3.65f, -1.25f, -3.6f, -3.55f, 2.2f,  2.8f);  // Left wall
+    appendBox(nRoom,  3.55f, -1.25f, -3.6f,  3.65f, 2.2f,  2.8f);  // Right wall
+    appendBox(nRoom, -3.6f,  2.15f, -3.6f,  3.6f, 2.25f,  2.8f);   // Ceiling
+    // Media console desk beneath TV
+    appendBox(nRoom, -1.4f, -1.25f, -3.1f,  1.4f, -0.62f, -2.3f);
+    // Cozy bed + headboard along left wall
+    appendBox(nRoom, -3.45f, -1.25f, -2.2f, -1.85f, -0.58f, 0.4f);
+    appendBox(nRoom, -3.50f, -0.58f, -2.2f, -3.35f,  0.25f, 0.4f);
+    // Floating shelf & gaming desk silhouette on right wall
+    appendBox(nRoom,  2.45f, -1.25f, -2.4f,  3.50f, -0.45f, 0.2f);
+    appendBox(nRoom,  3.15f,  0.45f, -2.1f,  3.55f,  0.52f, 0.1f);
+    neonRoomVertCount_ = static_cast<int>(nRoom.size() / 3);
+    glGenVertexArrays(1, &neonRoomVao_);
+    glGenBuffers(1, &neonRoomVbo_);
+    glBindVertexArray(neonRoomVao_);
+    glBindBuffer(GL_ARRAY_BUFFER, neonRoomVbo_);
+    glBufferData(GL_ARRAY_BUFFER, nRoom.size() * sizeof(float), nRoom.data(), GL_STATIC_DRAW);
+    glEnableVertexAttribArray(0);
+    glVertexAttribPointer(0, 3, GL_FLOAT, GL_FALSE, 3 * sizeof(float), nullptr);
+
+    std::vector<float> nPink;
+    // Pink/magenta ceiling cove strips + back wall poster frame + bed underglow
+    appendBox(nPink, -3.52f,  2.08f, -3.52f, -3.46f, 2.13f,  2.6f);  // Left ceiling strip
+    appendBox(nPink, -3.50f,  2.08f, -3.54f,  3.50f, 2.13f, -3.48f); // Back ceiling strip
+    appendBox(nPink, -2.75f,  0.35f, -3.54f, -1.65f, 1.35f, -3.50f); // Back-left neon poster frame
+    appendBox(nPink, -1.90f, -1.24f, -2.15f, -1.84f, -1.19f, 0.35f); // Bed underglow
+    neonPinkVertCount_ = static_cast<int>(nPink.size() / 3);
+    glGenVertexArrays(1, &neonPinkVao_);
+    glGenBuffers(1, &neonPinkVbo_);
+    glBindVertexArray(neonPinkVao_);
+    glBindBuffer(GL_ARRAY_BUFFER, neonPinkVbo_);
+    glBufferData(GL_ARRAY_BUFFER, nPink.size() * sizeof(float), nPink.data(), GL_STATIC_DRAW);
+    glEnableVertexAttribArray(0);
+    glVertexAttribPointer(0, 3, GL_FLOAT, GL_FALSE, 3 * sizeof(float), nullptr);
+
+    std::vector<float> nCyan;
+    // Electric cyan right ceiling strip + desk underglow + right poster frame
+    appendBox(nCyan,  3.46f,  2.08f, -3.52f,  3.52f, 2.13f,  2.6f);  // Right ceiling strip
+    appendBox(nCyan, -1.42f, -0.66f, -2.32f,  1.42f, -0.62f, -2.28f); // Media desk lip LED
+    appendBox(nCyan,  1.65f,  0.35f, -3.54f,  2.75f, 1.35f, -3.50f); // Back-right neon poster frame
+    appendBox(nCyan,  2.42f, -0.49f, -2.40f,  2.46f, -0.45f,  0.20f); // Right desk edge LED
+    neonCyanVertCount_ = static_cast<int>(nCyan.size() / 3);
+    glGenVertexArrays(1, &neonCyanVao_);
+    glGenBuffers(1, &neonCyanVbo_);
+    glBindVertexArray(neonCyanVao_);
+    glBindBuffer(GL_ARRAY_BUFFER, neonCyanVbo_);
+    glBufferData(GL_ARRAY_BUFFER, nCyan.size() * sizeof(float), nCyan.data(), GL_STATIC_DRAW);
+    glEnableVertexAttribArray(0);
+    glVertexAttribPointer(0, 3, GL_FLOAT, GL_FALSE, 3 * sizeof(float), nullptr);
+
     glBindVertexArray(0);
 }
 
@@ -461,6 +571,8 @@ void SceneRenderer::clearFrame(EnvMode mode) {
         glClearColor(0.0f, 0.0f, 0.0f, 0.0f);
     } else if (mode == EnvMode::VOID) {
         glClearColor(0.0f, 0.0f, 0.0f, 1.0f);
+    } else if (mode == EnvMode::NEON_BEDROOM) {
+        glClearColor(0.03f, 0.015f, 0.06f, 1.0f);
     } else {
         glClearColor(0.015f, 0.017f, 0.024f, 1.0f);
     }
@@ -468,24 +580,42 @@ void SceneRenderer::clearFrame(EnvMode mode) {
 }
 
 void SceneRenderer::renderEye(const Mat4& viewProj, const AppState& state, float timeSeconds) {
-    if (state.envMode == EnvMode::LOUNGE) {
+    if (state.envMode == EnvMode::LOUNGE || state.envMode == EnvMode::NEON_BEDROOM) {
+        bool neon = (state.envMode == EnvMode::NEON_BEDROOM);
         glUseProgram(floorProg_);
         glUniformMatrix4fv(floorMvpLoc_, 1, GL_FALSE, viewProj.m);
         glUniform1f(floorGlowLoc_, 0.9f + 0.1f * std::sin(timeSeconds * 3.0f));
+        glUniform1f(floorNeonLoc_, neon ? 1.0f : 0.0f);
         glBindVertexArray(floorVao_);
         glDrawArrays(GL_TRIANGLES, 0, 6);
 
         glUseProgram(solidProg_);
         glUniformMatrix4fv(solidMvpLoc_, 1, GL_FALSE, viewProj.m);
-        glUniform4f(solidColorLoc_, 0.025f, 0.027f, 0.036f, 1.0f);
-        glBindVertexArray(roomVao_);
-        glDrawArrays(GL_TRIANGLES, 0, 18);
+        if (neon) {
+            glUniform4f(solidColorLoc_, 0.045f, 0.025f, 0.085f, 1.0f);
+            glBindVertexArray(neonRoomVao_);
+            glDrawArrays(GL_TRIANGLES, 0, neonRoomVertCount_);
+
+            float pulse = 0.85f + 0.15f * std::sin(timeSeconds * 2.0f);
+            glUniform4f(solidColorLoc_, 1.0f * pulse, 0.18f * pulse, 0.59f * pulse, 1.0f);
+            glBindVertexArray(neonPinkVao_);
+            glDrawArrays(GL_TRIANGLES, 0, neonPinkVertCount_);
+
+            glUniform4f(solidColorLoc_, 0.0f, 0.90f * pulse, 1.0f * pulse, 1.0f);
+            glBindVertexArray(neonCyanVao_);
+            glDrawArrays(GL_TRIANGLES, 0, neonCyanVertCount_);
+        } else {
+            glUniform4f(solidColorLoc_, 0.025f, 0.027f, 0.036f, 1.0f);
+            glBindVertexArray(roomVao_);
+            glDrawArrays(GL_TRIANGLES, 0, 18);
+        }
     }
 
     if (state.screenMode != ScreenMode::NONE) {
+        Mat4 tvRot = multiply(Mat4::rotationY(state.tvYaw), Mat4::rotationX(state.tvPitch));
         Mat4 tvModel = multiply(
             Mat4::translation(state.tvCenter.x, state.tvCenter.y, state.tvCenter.z),
-            Mat4::scale(state.tvScale, state.tvScale, state.tvScale));
+            multiply(tvRot, Mat4::scale(state.tvScale, state.tvScale, state.tvScale)));
         Mat4 tvMvp = multiply(viewProj, tvModel);
 
         if (state.screenMode == ScreenMode::CRT_TV) {
@@ -517,11 +647,49 @@ void SceneRenderer::renderEye(const Mat4& viewProj, const AppState& state, float
             glBindVertexArray(projectorVao_);
             glDrawArrays(GL_TRIANGLES, 0, 6);
         }
+
+        // 3D Yaw (right) & Pitch (top) handles when menuOpen || tvMoveMode
+        if (state.menuOpen || state.tvMoveMode) {
+            Vec3 tvRight, tvUp, tvNorm;
+            quadBasis(state.tvYaw, state.tvPitch, tvRight, tvUp, tvNorm);
+
+            glUseProgram(solidProg_);
+            glBindVertexArray(handleVao_);
+
+            // Yaw handle (vertical bar on right side of TV)
+            Vec3 yawPos = state.tvCenter + tvRight * ((state.tvWidth * 0.5f + 0.14f) * state.tvScale);
+            Mat4 yawModel = multiply(
+                Mat4::translation(yawPos.x, yawPos.y, yawPos.z),
+                multiply(tvRot, Mat4::scale(0.06f * state.tvScale, 0.42f * state.tvScale, 0.06f * state.tvScale)));
+            Mat4 yawMvp = multiply(viewProj, yawModel);
+            glUniformMatrix4fv(solidMvpLoc_, 1, GL_FALSE, yawMvp.m);
+            if (state.hitYawHandle) {
+                glUniform4f(solidColorLoc_, 1.0f, 0.85f, 0.2f, 0.95f);
+            } else {
+                glUniform4f(solidColorLoc_, 0.0f, 0.85f, 1.0f, 0.85f);
+            }
+            glDrawElements(GL_TRIANGLES, 36, GL_UNSIGNED_SHORT, nullptr);
+
+            // Pitch handle (horizontal bar on top of TV)
+            Vec3 pitchPos = state.tvCenter + tvUp * ((state.tvHeight * 0.5f + 0.14f) * state.tvScale);
+            Mat4 pitchModel = multiply(
+                Mat4::translation(pitchPos.x, pitchPos.y, pitchPos.z),
+                multiply(tvRot, Mat4::scale(0.42f * state.tvScale, 0.06f * state.tvScale, 0.06f * state.tvScale)));
+            Mat4 pitchMvp = multiply(viewProj, pitchModel);
+            glUniformMatrix4fv(solidMvpLoc_, 1, GL_FALSE, pitchMvp.m);
+            if (state.hitPitchHandle) {
+                glUniform4f(solidColorLoc_, 1.0f, 0.85f, 0.2f, 0.95f);
+            } else {
+                glUniform4f(solidColorLoc_, 1.0f, 0.22f, 0.65f, 0.85f);
+            }
+            glDrawElements(GL_TRIANGLES, 36, GL_UNSIGNED_SHORT, nullptr);
+        }
     }
 
     if (state.controllerConnected) {
-        bool hasHit = (state.menuOpen && state.hitMenu) || (!state.menuOpen && state.hitTv);
-        Vec3 hitPos = (state.menuOpen && state.hitMenu) ? state.menuHitPoint : state.hitPoint;
+        bool onHandle = (state.hitYawHandle || state.hitPitchHandle);
+        bool hasHit = state.hitMenu || onHandle || state.hitTv;
+        Vec3 hitPos = state.hitMenu ? state.menuHitPoint : (onHandle ? state.handleHitPoint : state.hitPoint);
         Vec3 endPt = hasHit
             ? hitPos
             : (state.controllerRay.origin + state.controllerRay.dir * 4.5f);
@@ -547,11 +715,17 @@ void SceneRenderer::renderEye(const Mat4& viewProj, const AppState& state, float
         glDrawArrays(GL_LINES, 0, 2);
 
         if (hasHit) {
+            bool onMenu = state.hitMenu;
             float sz = (state.triggerPulse > 0.0f || state.grabbing) ? 0.028f : 0.015f;
-            float zOffset = (state.menuOpen && state.hitMenu) ? 0.015f : (0.065f * state.tvScale);
+            float zOffset = onMenu ? 0.015f : (onHandle ? 0.035f : (0.065f * state.tvScale));
+            Vec3 hitNorm = onMenu ? state.menuHitNormal : (onHandle ? state.handleHitNormal : state.hitNormal);
+            Vec3 retPos = hitPos + hitNorm * zOffset;
+            float retYaw = onMenu ? state.menuYaw : state.tvYaw;
+            float retPitch = onMenu ? state.menuPitch : state.tvPitch;
+            Mat4 retRot = multiply(Mat4::rotationY(retYaw), Mat4::rotationX(retPitch));
             Mat4 retModel = multiply(
-                Mat4::translation(hitPos.x, hitPos.y, hitPos.z + zOffset),
-                Mat4::scale(sz, sz, 1.0f));
+                Mat4::translation(retPos.x, retPos.y, retPos.z),
+                multiply(retRot, Mat4::scale(sz, sz, 1.0f)));
             Mat4 retMvp = multiply(viewProj, retModel);
             glUniformMatrix4fv(solidMvpLoc_, 1, GL_FALSE, retMvp.m);
             if (state.grabbing) {
@@ -571,9 +745,10 @@ void SceneRenderer::renderEye(const Mat4& viewProj, const AppState& state, float
 
 void SceneRenderer::renderMenuQuad(const Mat4& viewProj, const AppState& state, unsigned int menuTexId) {
     if (!state.menuOpen || !menuTexId || !uiProg_) return;
+    Mat4 menuRot = multiply(Mat4::rotationY(state.menuYaw), Mat4::rotationX(state.menuPitch));
     Mat4 model = multiply(
         Mat4::translation(state.menuCenter.x, state.menuCenter.y, state.menuCenter.z),
-        Mat4::scale(state.menuWidth, state.menuHeight, 1.0f));
+        multiply(menuRot, Mat4::scale(state.menuWidth, state.menuHeight, 1.0f)));
     Mat4 mvp = multiply(viewProj, model);
 
     glUseProgram(uiProg_);

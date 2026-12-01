@@ -5,6 +5,7 @@
 #include "imgui_impl_opengl3.h"
 
 #include <algorithm>
+#include <cmath>
 
 namespace retro {
 
@@ -108,12 +109,14 @@ MenuActions VrMenu::renderToTexture(
         AppState& state,
         const std::vector<MenuRomItem>& roms,
         int activeRomIdx,
+        const std::vector<CoreOption>& coreOptions,
         uint32_t gamepadMask,
         bool pointerActive,
         float pointerU,
         float pointerV,
         bool pointerDown,
         bool isGrabbing,
+        float scrollDeltaY,
         float dt) {
     MenuActions actions;
     if (!initialized_) return actions;
@@ -132,6 +135,9 @@ MenuActions VrMenu::renderToTexture(
         io.AddMousePosEvent(pointerU * static_cast<float>(kWidth),
                             pointerV * static_cast<float>(kHeight));
         io.AddMouseButtonEvent(0, pointerDown);
+        if (std::fabs(scrollDeltaY) > 1e-4f) {
+            io.AddMouseWheelEvent(0.0f, scrollDeltaY);
+        }
     } else {
         io.AddMouseButtonEvent(0, false);
     }
@@ -179,12 +185,18 @@ MenuActions VrMenu::renderToTexture(
                     ImGui::TextWrapped("No ROMs found under /sdcard/RetroDaydream/roms/{snes,genesis,nes,ps1}");
                 } else {
                     for (int i = 0; i < static_cast<int>(roms.size()); ++i) {
+                        ImGui::PushID(i);
                         bool selected = (i == activeRomIdx);
-                        std::string text = "[" + roms[i].systemTag + "] " + roms[i].label;
+                        std::string label = roms[i].label;
+                        if (label.size() > 46) {
+                            label = label.substr(0, 43) + "...";
+                        }
+                        std::string text = "[" + roms[i].systemTag + "] " + label;
                         if (ImGui::Selectable(text.c_str(), selected)) {
                             actions.loadRomIdx = i;
                             actions.closeMenu = true;
                         }
+                        ImGui::PopID();
                     }
                 }
                 ImGui::EndChild();
@@ -232,6 +244,8 @@ MenuActions VrMenu::renderToTexture(
             }
 
             if (ImGui::BeginTabItem("Display & Room")) {
+                ImGui::BeginChild("DisplayScroll", ImVec2(0.0f, -44.0f), false);
+
                 ImGui::Text("Environment:");
                 int env = static_cast<int>(state.envMode);
                 if (ImGui::RadioButton("Lounge", &env, 0)) {
@@ -239,12 +253,17 @@ MenuActions VrMenu::renderToTexture(
                     actions.envModeChanged = true;
                 }
                 ImGui::SameLine();
-                if (ImGui::RadioButton("Void", &env, 1)) {
+                if (ImGui::RadioButton("Neon Lounge", &env, 1)) {
+                    state.envMode = EnvMode::NEON_BEDROOM;
+                    actions.envModeChanged = true;
+                }
+                ImGui::SameLine();
+                if (ImGui::RadioButton("Void", &env, 2)) {
                     state.envMode = EnvMode::VOID;
                     actions.envModeChanged = true;
                 }
                 ImGui::SameLine();
-                if (ImGui::RadioButton("Passthrough", &env, 2)) {
+                if (ImGui::RadioButton("Passthrough", &env, 3)) {
                     state.envMode = EnvMode::PASSTHROUGH;
                     actions.envModeChanged = true;
                 }
@@ -265,18 +284,115 @@ MenuActions VrMenu::renderToTexture(
                 }
 
                 ImGui::Checkbox("CRT Scanlines", &state.crtScanlines);
+                ImGui::SameLine();
+                ImGui::Checkbox("Face Me on Drag", &state.faceOnDrag);
+                ImGui::Checkbox("TV Move / Rotate Mode (Outside Menu)", &state.tvMoveMode);
 
-                float dist = -state.tvCenter.z;
-                if (ImGui::SliderFloat("Distance (m)", &dist, 1.2f, 4.5f, "%.2f")) {
-                    state.tvCenter.z = -dist;
+                float horizDist = std::hypot(state.tvCenter.x, state.tvCenter.z);
+                if (ImGui::SliderFloat("Distance (m)", &horizDist, 1.0f, 4.5f, "%.2f")) {
+                    float cur = std::hypot(state.tvCenter.x, state.tvCenter.z);
+                    if (cur > 0.01f) {
+                        float k = horizDist / cur;
+                        state.tvCenter.x *= k;
+                        state.tvCenter.z *= k;
+                    } else {
+                        state.tvCenter.z = -horizDist;
+                    }
                 }
-                ImGui::SliderFloat("Scale", &state.tvScale, 0.6f, 2.2f, "%.2fx");
-                ImGui::SliderFloat("Height (m)", &state.tvCenter.y, -0.6f, 0.8f, "%.2f");
+                ImGui::SliderFloat("Scale", &state.tvScale, 0.5f, 2.5f, "%.2fx");
+                ImGui::SliderFloat("Height (m)", &state.tvCenter.y, -0.8f, 1.5f, "%.2f");
+
+                constexpr float kRadToDeg = 57.2957795f;
+                constexpr float kDegToRad = 0.0174532925f;
+                float yawDeg = state.tvYaw * kRadToDeg;
+                if (ImGui::SliderFloat("TV Yaw (deg)", &yawDeg, -180.0f, 180.0f, "%.0f")) {
+                    state.tvYaw = yawDeg * kDegToRad;
+                }
+                float pitchDeg = state.tvPitch * kRadToDeg;
+                if (ImGui::SliderFloat("TV Pitch (deg)", &pitchDeg, -75.0f, 75.0f, "%.0f")) {
+                    state.tvPitch = pitchDeg * kDegToRad;
+                }
 
                 if (ImGui::Button("Reset TV Position")) {
                     actions.recenterTv = true;
                 }
-                ImGui::TextWrapped("Tip: Grab TV with wand click to move; slide up/down = depth, left/right = scale.");
+
+                ImGui::Spacing();
+                ImGui::Separator();
+                ImGui::Text("Room Profiles (Saves TV, Menu & Room):");
+                for (int slot = 1; slot <= 4; ++slot) {
+                    if (slot > 1) ImGui::SameLine();
+                    std::string lbl = "Save P" + std::to_string(slot);
+                    if (ImGui::Button(lbl.c_str(), ImVec2(145, 0))) {
+                        actions.saveProfileSlot = slot;
+                    }
+                }
+                for (int slot = 1; slot <= 4; ++slot) {
+                    if (slot > 1) ImGui::SameLine();
+                    std::string lbl = "Load P" + std::to_string(slot);
+                    if (ImGui::Button(lbl.c_str(), ImVec2(145, 0))) {
+                        actions.loadProfileSlot = slot;
+                    }
+                }
+                ImGui::Text("Startup Default:");
+                for (int slot = 1; slot <= 4; ++slot) {
+                    ImGui::SameLine();
+                    std::string lbl = "P" + std::to_string(slot);
+                    if (ImGui::RadioButton(lbl.c_str(), &state.defaultProfileSlot, slot)) {
+                        actions.setDefaultProfileSlot = slot;
+                    }
+                }
+
+                ImGui::TextWrapped("Tip: Swipe touchpad while pointing to scroll. Drag cyan (Yaw) / pink (Pitch) handles around TV to rotate.");
+                ImGui::EndChild();
+                ImGui::EndTabItem();
+            }
+
+            if (ImGui::BeginTabItem("Core Options")) {
+                if (ImGui::Button("Save Core Defaults", ImVec2(235, 0))) {
+                    actions.saveCoreDefaults = true;
+                }
+                ImGui::SameLine();
+                if (ImGui::Button("Save Game Override", ImVec2(245, 0))) {
+                    actions.saveGameOverride = true;
+                }
+                ImGui::SameLine();
+                if (ImGui::Button("Clear Game", ImVec2(165, 0))) {
+                    actions.clearGameOverride = true;
+                }
+                ImGui::Text("Some options (like PS1 BIOS logo) apply after Reset Game.");
+                ImGui::Separator();
+
+                ImGui::BeginChild("CoreOptsScroll", ImVec2(0.0f, -44.0f), false);
+                if (coreOptions.empty()) {
+                    ImGui::Text("No options exposed by current core.");
+                } else {
+                    for (int i = 0; i < static_cast<int>(coreOptions.size()); ++i) {
+                        const auto& opt = coreOptions[i];
+                        if (opt.values.empty()) continue;
+                        ImGui::PushID(i);
+                        int n = static_cast<int>(opt.values.size());
+                        if (ImGui::Button("<", ImVec2(42, 0))) {
+                            actions.setOptKey = opt.key;
+                            actions.setOptValIdx = (opt.selectedIdx - 1 + n) % n;
+                        }
+                        ImGui::SameLine();
+                        std::string valLabel = opt.values[opt.selectedIdx];
+                        if (ImGui::Button(valLabel.c_str(), ImVec2(170, 0))) {
+                            actions.setOptKey = opt.key;
+                            actions.setOptValIdx = (opt.selectedIdx + 1) % n;
+                        }
+                        ImGui::SameLine();
+                        if (ImGui::Button(">", ImVec2(42, 0))) {
+                            actions.setOptKey = opt.key;
+                            actions.setOptValIdx = (opt.selectedIdx + 1) % n;
+                        }
+                        ImGui::SameLine();
+                        ImGui::TextWrapped("%s", opt.desc.c_str());
+                        ImGui::PopID();
+                    }
+                }
+                ImGui::EndChild();
                 ImGui::EndTabItem();
             }
             ImGui::EndTabBar();

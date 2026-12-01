@@ -16,6 +16,7 @@ add_library(retro_daydream_jni SHARED
     "${REPO_ROOT}/core/scene_renderer.cpp"
     "${REPO_ROOT}/core/libretro_host.cpp"
     "${REPO_ROOT}/core/vr_menu.cpp"
+    "${REPO_ROOT}/core/room_profile.cpp"
     "${IMGUI_ROOT}/imgui.cpp"
     "${IMGUI_ROOT}/imgui_draw.cpp"
     "${IMGUI_ROOT}/imgui_tables.cpp"

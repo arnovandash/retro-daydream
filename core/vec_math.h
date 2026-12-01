@@ -1,5 +1,6 @@
 #pragma once
 
+#include <algorithm>
 #include <cmath>
 #include <cstring>
 
@@ -75,6 +76,22 @@ struct Mat4 {
         return r;
     }
 
+    static Mat4 rotationX(float rad) {
+        Mat4 r;
+        float c = std::cos(rad), s = std::sin(rad);
+        r.m[5] = c;   r.m[9] = -s;
+        r.m[6] = s;   r.m[10] = c;
+        return r;
+    }
+
+    static Mat4 rotationY(float rad) {
+        Mat4 r;
+        float c = std::cos(rad), s = std::sin(rad);
+        r.m[0] = c;   r.m[8] = s;
+        r.m[2] = -s;  r.m[10] = c;
+        return r;
+    }
+
     static Mat4 fromQuat(const Quat& q) {
         Mat4 r;
         float xx = q.x * q.x, yy = q.y * q.y, zz = q.z * q.z;
@@ -144,6 +161,64 @@ inline bool intersectRayQuadZ(const Ray& ray,
     outU = (dx + halfW) / width;
     outV = 1.0f - (dy + halfH) / height;
     return true;
+}
+
+// Orthonormal basis of a quad rotated by R_y(yawRad) * R_x(pitchRad).
+inline void quadBasis(float yawRad, float pitchRad, Vec3& right, Vec3& up, Vec3& normal) {
+    float cy = std::cos(yawRad), sy = std::sin(yawRad);
+    float cp = std::cos(pitchRad), sp = std::sin(pitchRad);
+    right  = {cy, 0.0f, -sy};
+    up     = {sy * sp, cp, cy * sp};
+    normal = {sy * cp, -sp, cy * cp};
+}
+
+// Intersects a ray with an oriented quad at `center` rotated by `(yawRad, pitchRad)`.
+inline bool intersectRayOrientedQuad(const Ray& ray,
+                                     const Vec3& center,
+                                     float yawRad,
+                                     float pitchRad,
+                                     float width,
+                                     float height,
+                                     Vec3& hitPoint,
+                                     Vec3& outNormal,
+                                     float& outU,
+                                     float& outV) {
+    Vec3 right, up, normal;
+    quadBasis(yawRad, pitchRad, right, up, normal);
+
+    float denom = dot(ray.dir, normal);
+    if (std::fabs(denom) < 1e-5f) return false;
+
+    float t = dot(center - ray.origin, normal) / denom;
+    if (t <= 0.01f) return false;
+
+    Vec3 p = ray.origin + ray.dir * t;
+    Vec3 rel = p - center;
+    float localX = dot(rel, right);
+    float localY = dot(rel, up);
+
+    float halfW = width * 0.5f;
+    float halfH = height * 0.5f;
+    if (localX < -halfW || localX > halfW || localY < -halfH || localY > halfH) {
+        return false;
+    }
+
+    hitPoint = p;
+    outNormal = normal;
+    outU = (localX + halfW) / width;
+    outV = 1.0f - (localY + halfH) / height;
+    return true;
+}
+
+// Computes yaw & pitch (radians) so a quad at `quadPos` faces `targetPos`.
+inline void faceTargetAngles(const Vec3& quadPos,
+                             const Vec3& targetPos,
+                             float& outYawRad,
+                             float& outPitchRad) {
+    Vec3 d = targetPos - quadPos;
+    outYawRad = std::atan2(d.x, d.z);
+    float horiz = std::hypot(d.x, d.z);
+    outPitchRad = std::clamp(std::atan2(-d.y, horiz), -1.309f, 1.309f);
 }
 
 }  // namespace retro

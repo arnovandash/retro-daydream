@@ -150,8 +150,67 @@ void LibretroHost::setStatesDirectory(const std::string& statesDir) {
     statesDir_ = statesDir;
 }
 
+void LibretroHost::setConfigDirectory(const std::string& configDir) {
+    configDir_ = configDir;
+}
+
 void LibretroHost::setAudioCallback(AudioCallback cb) {
     audioCb_ = std::move(cb);
+}
+
+std::vector<CoreOption> LibretroHost::getCoreOptions() const {
+    std::lock_guard<std::mutex> lock(optionsMutex_);
+    return options_;
+}
+
+void LibretroHost::setCoreOption(const std::string& key, int valueIdx) {
+    std::lock_guard<std::mutex> lock(optionsMutex_);
+    for (auto& opt : options_) {
+        if (opt.key == key && valueIdx >= 0 && valueIdx < static_cast<int>(opt.values.size())) {
+            opt.selectedIdx = valueIdx;
+            varsUpdated_.store(true);
+            LOGI("Core option %s = %s", opt.key.c_str(), opt.values[valueIdx].c_str());
+            break;
+        }
+    }
+}
+
+bool LibretroHost::saveCoreOptionsGlobal() {
+    if (coreTag_.empty()) return false;
+    mkdir(configDir_.c_str(), 0775);
+    std::string path = configDir_ + "/core_" + coreTag_ + ".opt";
+    std::ofstream f(path, std::ios::trunc);
+    if (!f.is_open()) return false;
+    std::lock_guard<std::mutex> lock(optionsMutex_);
+    for (const auto& opt : options_) {
+        if (!opt.values.empty()) {
+            f << opt.key << "=" << opt.values[opt.selectedIdx] << "\n";
+        }
+    }
+    LOGI("Saved global core options: %s", path.c_str());
+    return f.good();
+}
+
+bool LibretroHost::saveCoreOptionsGame() {
+    if (romName_.empty()) return false;
+    mkdir(configDir_.c_str(), 0775);
+    std::string path = configDir_ + "/game_" + stripExtension(romName_) + ".opt";
+    std::ofstream f(path, std::ios::trunc);
+    if (!f.is_open()) return false;
+    std::lock_guard<std::mutex> lock(optionsMutex_);
+    for (const auto& opt : options_) {
+        if (!opt.values.empty()) {
+            f << opt.key << "=" << opt.values[opt.selectedIdx] << "\n";
+        }
+    }
+    LOGI("Saved game override options: %s", path.c_str());
+    return f.good();
+}
+
+bool LibretroHost::clearCoreOptionsGame() {
+    if (romName_.empty()) return false;
+    std::string path = configDir_ + "/game_" + stripExtension(romName_) + ".opt";
+    return std::remove(path.c_str()) == 0;
 }
 
 bool LibretroHost::loadGame(const std::string& corePath, const std::string& romPath) {
@@ -198,6 +257,15 @@ bool LibretroHost::loadGame(const std::string& corePath, const std::string& romP
         return false;
     }
 
+    romPath_ = romPath;
+    romName_ = baseName(romPath);
+    coreTag_ = stripExtension(baseName(corePath));
+    {
+        std::lock_guard<std::mutex> lock(optionsMutex_);
+        options_.clear();
+    }
+    varsUpdated_.store(false);
+
     pixelFormat_ = RETRO_PIXEL_FORMAT_0RGB1555;
     std::memset(&sysInfo_, 0, sizeof(sysInfo_));
     fnGetSysInfo_(&sysInfo_);
@@ -210,9 +278,6 @@ bool LibretroHost::loadGame(const std::string& corePath, const std::string& romP
     fnSetInputState_(inputStateCallback);
 
     fnInit_();
-
-    romPath_ = romPath;
-    romName_ = baseName(romPath);
 
     retro_game_info gameInfo{};
     std::vector<uint8_t> romBytes;
@@ -475,8 +540,142 @@ bool LibretroHost::envCallback(unsigned cmd, void* data) {
             return true;
         }
         case RETRO_ENVIRONMENT_GET_VARIABLE_UPDATE: {
-            if (data) *reinterpret_cast<bool*>(data) = false;
+            if (data) *reinterpret_cast<bool*>(data) = self->varsUpdated_.exchange(false);
             return true;
+        }
+        case RETRO_ENVIRONMENT_GET_CORE_OPTIONS_VERSION: {
+            if (data) *reinterpret_cast<unsigned*>(data) = 2;
+            return true;
+        }
+        case RETRO_ENVIRONMENT_SET_VARIABLES:
+        case RETRO_ENVIRONMENT_SET_CORE_OPTIONS:
+        case RETRO_ENVIRONMENT_SET_CORE_OPTIONS_INTL:
+        case RETRO_ENVIRONMENT_SET_CORE_OPTIONS_V2:
+        case RETRO_ENVIRONMENT_SET_CORE_OPTIONS_V2_INTL: {
+            if (!data) return false;
+            std::lock_guard<std::mutex> lock(self->optionsMutex_);
+            self->options_.clear();
+
+            auto selectValue = [](CoreOption& opt, const char* val) {
+                if (!val) return;
+                for (int i = 0; i < static_cast<int>(opt.values.size()); ++i) {
+                    if (opt.values[i] == val) {
+                        opt.selectedIdx = i;
+                        return;
+                    }
+                }
+            };
+
+            if (cmd == RETRO_ENVIRONMENT_SET_VARIABLES) {
+                const auto* vars = reinterpret_cast<const struct retro_variable*>(data);
+                for (int i = 0; vars[i].key && vars[i].value; ++i) {
+                    CoreOption opt;
+                    opt.key = vars[i].key;
+                    std::string raw(vars[i].value);
+                    size_t semi = raw.find("; ");
+                    std::string list = raw;
+                    if (semi != std::string::npos) {
+                        opt.desc = raw.substr(0, semi);
+                        list = raw.substr(semi + 2);
+                    } else {
+                        opt.desc = opt.key;
+                    }
+                    size_t start = 0;
+                    while (start <= list.size()) {
+                        size_t bar = list.find('|', start);
+                        std::string item = (bar == std::string::npos)
+                            ? list.substr(start)
+                            : list.substr(start, bar - start);
+                        if (!item.empty()) opt.values.push_back(item);
+                        if (bar == std::string::npos) break;
+                        start = bar + 1;
+                    }
+                    if (!opt.values.empty()) self->options_.push_back(std::move(opt));
+                }
+            } else if (cmd == RETRO_ENVIRONMENT_SET_CORE_OPTIONS ||
+                       cmd == RETRO_ENVIRONMENT_SET_CORE_OPTIONS_INTL) {
+                const struct retro_core_option_definition* defs =
+                    (cmd == RETRO_ENVIRONMENT_SET_CORE_OPTIONS)
+                        ? reinterpret_cast<const struct retro_core_option_definition*>(data)
+                        : reinterpret_cast<const struct retro_core_options_intl*>(data)->us;
+                if (defs) {
+                    for (int i = 0; defs[i].key; ++i) {
+                        CoreOption opt;
+                        opt.key = defs[i].key;
+                        opt.desc = defs[i].desc ? defs[i].desc : opt.key;
+                        for (int j = 0; j < RETRO_NUM_CORE_OPTION_VALUES_MAX && defs[i].values[j].value; ++j) {
+                            opt.values.emplace_back(defs[i].values[j].value);
+                        }
+                        selectValue(opt, defs[i].default_value);
+                        if (!opt.values.empty()) self->options_.push_back(std::move(opt));
+                    }
+                }
+            } else {
+                const struct retro_core_option_v2_definition* defs =
+                    (cmd == RETRO_ENVIRONMENT_SET_CORE_OPTIONS_V2)
+                        ? reinterpret_cast<const struct retro_core_options_v2*>(data)->definitions
+                        : reinterpret_cast<const struct retro_core_options_v2_intl*>(data)->us->definitions;
+                if (defs) {
+                    for (int i = 0; defs[i].key; ++i) {
+                        CoreOption opt;
+                        opt.key = defs[i].key;
+                        opt.desc = defs[i].desc ? defs[i].desc : opt.key;
+                        for (int j = 0; j < RETRO_NUM_CORE_OPTION_VALUES_MAX && defs[i].values[j].value; ++j) {
+                            opt.values.emplace_back(defs[i].values[j].value);
+                        }
+                        selectValue(opt, defs[i].default_value);
+                        if (!opt.values.empty()) self->options_.push_back(std::move(opt));
+                    }
+                }
+            }
+
+            // Built-in default: show PS1 BIOS boot logo when BIOS is present.
+            for (auto& opt : self->options_) {
+                if (opt.key == "pcsx_rearmed_show_bios_bootlogo") {
+                    selectValue(opt, "enabled");
+                }
+            }
+
+            // Apply saved global core defaults, then per-game overrides.
+            auto applyOptFile = [&](const std::string& path) {
+                std::ifstream f(path);
+                if (!f.is_open()) return;
+                std::string line;
+                while (std::getline(f, line)) {
+                    size_t eq = line.find('=');
+                    if (eq == std::string::npos) continue;
+                    std::string k = line.substr(0, eq);
+                    std::string v = line.substr(eq + 1);
+                    for (auto& opt : self->options_) {
+                        if (opt.key == k) {
+                            selectValue(opt, v.c_str());
+                            break;
+                        }
+                    }
+                }
+            };
+            if (!self->coreTag_.empty()) {
+                applyOptFile(self->configDir_ + "/core_" + self->coreTag_ + ".opt");
+            }
+            if (!self->romName_.empty()) {
+                applyOptFile(self->configDir_ + "/game_" + stripExtension(self->romName_) + ".opt");
+            }
+
+            LOGI("Registered %zu core option(s) for %s", self->options_.size(), self->coreTag_.c_str());
+            return true;
+        }
+        case RETRO_ENVIRONMENT_GET_VARIABLE: {
+            if (!data) return false;
+            auto* var = reinterpret_cast<struct retro_variable*>(data);
+            if (!var->key) return false;
+            std::lock_guard<std::mutex> lock(self->optionsMutex_);
+            for (const auto& opt : self->options_) {
+                if (opt.key == var->key && !opt.values.empty()) {
+                    var->value = opt.values[opt.selectedIdx].c_str();
+                    return true;
+                }
+            }
+            return false;
         }
         case RETRO_ENVIRONMENT_GET_LOG_INTERFACE: {
             if (!data) return false;

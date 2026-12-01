@@ -14,6 +14,13 @@ namespace retro {
 
 using AudioCallback = std::function<void(const int16_t* stereoSamples, size_t numFrames, double sampleRate)>;
 
+struct CoreOption {
+    std::string key;
+    std::string desc;
+    std::vector<std::string> values;
+    int selectedIdx = 0;
+};
+
 class LibretroHost {
 public:
     LibretroHost() = default;
@@ -24,7 +31,14 @@ public:
 
     void setDirectories(const std::string& systemDir, const std::string& saveDir);
     void setStatesDirectory(const std::string& statesDir);
+    void setConfigDirectory(const std::string& configDir);
     void setAudioCallback(AudioCallback cb);
+
+    std::vector<CoreOption> getCoreOptions() const;
+    void setCoreOption(const std::string& key, int valueIdx);
+    bool saveCoreOptionsGlobal();
+    bool saveCoreOptionsGame();
+    bool clearCoreOptionsGame();
 
     bool loadGame(const std::string& corePath, const std::string& romPath);
     void unload();
@@ -87,8 +101,14 @@ private:
     std::string systemDir_ = "/sdcard/RetroDaydream/bios";
     std::string saveDir_ = "/sdcard/RetroDaydream/saves";
     std::string statesDir_ = "/sdcard/RetroDaydream/states";
+    std::string configDir_ = "/sdcard/RetroDaydream/config";
+    std::string coreTag_;
     std::string romPath_;
     std::string romName_;
+
+    mutable std::mutex optionsMutex_;
+    std::vector<CoreOption> options_;
+    std::atomic<bool> varsUpdated_{false};
 
     retro_pixel_format pixelFormat_ = RETRO_PIXEL_FORMAT_0RGB1555;
     double fps_ = 60.0;

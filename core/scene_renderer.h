@@ -44,6 +44,7 @@ private:
     unsigned int floorProg_ = 0;
     int floorMvpLoc_ = -1;
     int floorGlowLoc_ = -1;
+    int floorNeonLoc_ = -1;
 
     unsigned int crtVao_ = 0, crtVbo_ = 0, crtIbo_ = 0;
     int crtIndexCount_ = 0;
@@ -56,6 +57,13 @@ private:
 
     unsigned int floorVao_ = 0, floorVbo_ = 0;
     unsigned int roomVao_ = 0, roomVbo_ = 0;
+    unsigned int neonRoomVao_ = 0, neonRoomVbo_ = 0;
+    int neonRoomVertCount_ = 0;
+    unsigned int neonPinkVao_ = 0, neonPinkVbo_ = 0;
+    int neonPinkVertCount_ = 0;
+    unsigned int neonCyanVao_ = 0, neonCyanVbo_ = 0;
+    int neonCyanVertCount_ = 0;
+    unsigned int handleVao_ = 0, handleVbo_ = 0, handleIbo_ = 0;
     unsigned int lineVao_ = 0, lineVbo_ = 0;
     unsigned int reticleVao_ = 0, reticleVbo_ = 0;
 

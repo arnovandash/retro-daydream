@@ -14,6 +14,7 @@
 #include "app_state.h"
 #include "libretro_host.h"
 #include "opensl_audio.h"
+#include "room_profile.h"
 #include "scene_renderer.h"
 #include "vec_math.h"
 #include "vr/gvr/capi/include/gvr.h"
@@ -119,9 +120,17 @@ public:
         audio_.init();
         libretro_.setDirectories("/sdcard/RetroDaydream/bios", "/sdcard/RetroDaydream/saves");
         libretro_.setStatesDirectory("/sdcard/RetroDaydream/states");
+        libretro_.setConfigDirectory("/sdcard/RetroDaydream/config");
         libretro_.setAudioCallback([this](const int16_t* samples, size_t frames, double rate) {
             audio_.pushSamples(samples, frames, rate);
         });
+
+        state_.defaultProfileSlot = retro::loadDefaultProfileSlot("/sdcard/RetroDaydream/profiles");
+        std::string defPath = "/sdcard/RetroDaydream/profiles/profile_" +
+                              std::to_string(state_.defaultProfileSlot) + ".cfg";
+        if (retro::loadRoomProfile(defPath, state_)) {
+            LOGI("Auto-loaded default room profile P%d", state_.defaultProfileSlot);
+        }
 
         scanRoms();
         if (!roms_.empty()) {
@@ -230,20 +239,24 @@ public:
         prevMenuComboHeld_ = comboHeld;
 
         bool pointerDown = false;
-        updateController(headPose, pointerDown);
+        float scrollDeltaY = 0.0f;
+        updateController(headPose, pointerDown, scrollDeltaY);
 
         if (state_.menuOpen) {
             libretro_.setJoypadMask(0);
+            auto coreOpts = libretro_.getCoreOptions();
             auto actions = vrMenu_.renderToTexture(
                 state_,
                 menuRoms_,
                 roms_.empty() ? -1 : static_cast<int>(currentRomIdx_),
+                coreOpts,
                 gpMask,
                 state_.controllerConnected && state_.hitMenu,
                 state_.menuHitU,
                 state_.menuHitV,
                 pointerDown,
                 state_.grabbing,
+                scrollDeltaY,
                 dt);
             handleMenuActions(actions);
         } else {
@@ -324,7 +337,45 @@ private:
         if (actions.recenterTv) {
             state_.tvCenter = {0.0f, 0.05f, -2.2f};
             state_.tvScale = 1.0f;
+            state_.tvYaw = 0.0f;
+            state_.tvPitch = 0.0f;
             vrMenu_.setStatus("TV position reset");
+        }
+        if (actions.saveProfileSlot > 0) {
+            std::string path = "/sdcard/RetroDaydream/profiles/profile_" +
+                               std::to_string(actions.saveProfileSlot) + ".cfg";
+            bool ok = retro::saveRoomProfile(path, state_);
+            vrMenu_.setStatus(ok ? ("Saved Profile P" + std::to_string(actions.saveProfileSlot))
+                                 : ("Profile save failed"));
+        }
+        if (actions.loadProfileSlot > 0) {
+            std::string path = "/sdcard/RetroDaydream/profiles/profile_" +
+                               std::to_string(actions.loadProfileSlot) + ".cfg";
+            bool ok = retro::loadRoomProfile(path, state_);
+            if (ok) applySeeThroughMode();
+            vrMenu_.setStatus(ok ? ("Loaded Profile P" + std::to_string(actions.loadProfileSlot))
+                                 : ("No Profile P" + std::to_string(actions.loadProfileSlot)));
+        }
+        if (actions.setDefaultProfileSlot > 0) {
+            bool ok = retro::saveDefaultProfileSlot("/sdcard/RetroDaydream/profiles",
+                                                    actions.setDefaultProfileSlot);
+            vrMenu_.setStatus(ok ? ("Default set to P" + std::to_string(actions.setDefaultProfileSlot))
+                                 : ("Failed to set default"));
+        }
+        if (!actions.setOptKey.empty() && actions.setOptValIdx >= 0) {
+            libretro_.setCoreOption(actions.setOptKey, actions.setOptValIdx);
+        }
+        if (actions.saveCoreDefaults) {
+            bool ok = libretro_.saveCoreOptionsGlobal();
+            vrMenu_.setStatus(ok ? "Saved global core defaults" : "Failed saving core defaults");
+        }
+        if (actions.saveGameOverride) {
+            bool ok = libretro_.saveCoreOptionsGame();
+            vrMenu_.setStatus(ok ? "Saved game option override" : "Failed saving game override");
+        }
+        if (actions.clearGameOverride) {
+            bool ok = libretro_.clearCoreOptionsGame();
+            vrMenu_.setStatus(ok ? "Cleared game override" : "No game override to clear");
         }
         if (actions.closeMenu) {
             state_.menuOpen = false;
@@ -347,10 +398,11 @@ private:
         gvr_beta_set_see_through_config(context_, seeThroughConfig_);
     }
 
-    enum class GrabTarget { NONE, MENU, TV };
+    enum class GrabTarget { NONE, MENU, TV, TV_YAW, TV_PITCH };
 
-    void updateController(const gvr::Mat4f& headPose, bool& outPointerDown) {
+    void updateController(const gvr::Mat4f& headPose, bool& outPointerDown, float& outScrollDeltaY) {
         outPointerDown = false;
+        outScrollDeltaY = 0.0f;
         if (!controllerApi_) return;
         controllerState_.Update(*controllerApi_);
         state_.controllerConnected =
@@ -359,7 +411,12 @@ private:
         if (!state_.controllerConnected) {
             grabTarget_ = GrabTarget::NONE;
             state_.grabbing = false;
+            state_.hitMenu = false;
+            state_.hitTv = false;
+            state_.hitYawHandle = false;
+            state_.hitPitchHandle = false;
             prevTouchValid_ = false;
+            prevScrollValid_ = false;
             return;
         }
 
@@ -385,30 +442,82 @@ private:
         state_.controllerRay.origin = {pos.x, pos.y, pos.z};
         state_.controllerRay.dir = retro::normalize(retro::rotateVec(rq, {0.0f, 0.0f, -1.0f}));
 
-        // Raycast against menu first (if open), then TV (if visible).
-        state_.hitMenu = state_.menuOpen && retro::intersectRayQuadZ(
+        // Extract 6DoF world-space head position (-R^T * t) from head-from-start matrix.
+        retro::Vec3 headPos{
+            -(headPose.m[0][0] * headPose.m[0][3] + headPose.m[1][0] * headPose.m[1][3] + headPose.m[2][0] * headPose.m[2][3]),
+            -(headPose.m[0][1] * headPose.m[0][3] + headPose.m[1][1] * headPose.m[1][3] + headPose.m[2][1] * headPose.m[2][3]),
+            -(headPose.m[0][2] * headPose.m[0][3] + headPose.m[1][2] * headPose.m[1][3] + headPose.m[2][2] * headPose.m[2][3]),
+        };
+
+        bool canEditTv = state_.menuOpen || state_.tvMoveMode;
+
+        // Raycast against oriented menu first (if open), then TV handles, then TV.
+        state_.hitMenu = state_.menuOpen && retro::intersectRayOrientedQuad(
             state_.controllerRay,
             state_.menuCenter,
+            state_.menuYaw,
+            state_.menuPitch,
             state_.menuWidth,
             state_.menuHeight,
             state_.menuHitPoint,
+            state_.menuHitNormal,
             state_.menuHitU,
             state_.menuHitV);
 
-        state_.hitTv = (!state_.hitMenu) &&
+        state_.hitYawHandle = false;
+        state_.hitPitchHandle = false;
+        if (canEditTv && !state_.hitMenu && state_.screenMode != retro::ScreenMode::NONE) {
+            retro::Vec3 tvRight, tvUp, tvNorm;
+            retro::quadBasis(state_.tvYaw, state_.tvPitch, tvRight, tvUp, tvNorm);
+
+            float dummyU = 0.0f, dummyV = 0.0f;
+            retro::Vec3 yawPos = state_.tvCenter + tvRight * ((state_.tvWidth * 0.5f + 0.14f) * state_.tvScale);
+            state_.hitYawHandle = retro::intersectRayOrientedQuad(
+                state_.controllerRay,
+                yawPos,
+                state_.tvYaw,
+                state_.tvPitch,
+                0.12f * state_.tvScale,
+                0.46f * state_.tvScale,
+                state_.handleHitPoint,
+                state_.handleHitNormal,
+                dummyU,
+                dummyV);
+
+            if (!state_.hitYawHandle) {
+                retro::Vec3 pitchPos = state_.tvCenter + tvUp * ((state_.tvHeight * 0.5f + 0.14f) * state_.tvScale);
+                state_.hitPitchHandle = retro::intersectRayOrientedQuad(
+                    state_.controllerRay,
+                    pitchPos,
+                    state_.tvYaw,
+                    state_.tvPitch,
+                    0.46f * state_.tvScale,
+                    0.12f * state_.tvScale,
+                    state_.handleHitPoint,
+                    state_.handleHitNormal,
+                    dummyU,
+                    dummyV);
+            }
+        }
+
+        state_.hitTv = (!state_.hitMenu) && (!state_.hitYawHandle) && (!state_.hitPitchHandle) &&
                        (state_.screenMode != retro::ScreenMode::NONE) &&
-                       retro::intersectRayQuadZ(
+                       retro::intersectRayOrientedQuad(
                            state_.controllerRay,
                            state_.tvCenter,
+                           state_.tvYaw,
+                           state_.tvPitch,
                            state_.tvWidth * state_.tvScale,
                            state_.tvHeight * state_.tvScale,
                            state_.hitPoint,
+                           state_.hitNormal,
                            state_.hitU,
                            state_.hitV);
 
         // Grab start on touchpad click down:
         // - Menu title bar (top 11% of menu quad) grabs the menu.
-        // - Clicking directly on the TV/projector grabs the TV.
+        // - Yaw/Pitch handles rotate the TV (when canEditTv).
+        // - TV screen/bezel grabs the TV (ONLY when canEditTv).
         if (controllerState_.GetButtonDown(GVR_CONTROLLER_BUTTON_CLICK)) {
             state_.triggerPulse = 0.25f;
             if (state_.hitMenu && state_.menuHitV < 0.11f) {
@@ -417,7 +526,17 @@ private:
                 grabDistance_ = std::sqrt(retro::dot(d, d));
                 grabOffset_ = state_.menuCenter - state_.menuHitPoint;
                 prevTouchValid_ = false;
-            } else if (!state_.hitMenu && state_.hitTv) {
+            } else if (canEditTv && state_.hitYawHandle) {
+                grabTarget_ = GrabTarget::TV_YAW;
+                grabStartYaw_ = state_.tvYaw;
+                grabStartRayDir_ = state_.controllerRay.dir;
+                prevTouchValid_ = false;
+            } else if (canEditTv && state_.hitPitchHandle) {
+                grabTarget_ = GrabTarget::TV_PITCH;
+                grabStartPitch_ = state_.tvPitch;
+                grabStartRayDir_ = state_.controllerRay.dir;
+                prevTouchValid_ = false;
+            } else if (canEditTv && !state_.hitMenu && state_.hitTv) {
                 grabTarget_ = GrabTarget::TV;
                 retro::Vec3 d = state_.hitPoint - state_.controllerRay.origin;
                 grabDistance_ = std::sqrt(retro::dot(d, d));
@@ -436,45 +555,79 @@ private:
         if (grabTarget_ != GrabTarget::NONE && clickHeld) {
             state_.grabbing = true;
             outPointerDown = false;
+            prevScrollValid_ = false;
 
-            if (controllerState_.IsTouching()) {
-                auto tp = controllerState_.GetTouchPos();
-                if (prevTouchValid_) {
-                    float dx = tp.x - prevTouchX_;
-                    float dy = tp.y - prevTouchY_;
-                    // Daydream touch.y: 0=top, 1=bottom. Swiping up (dy < 0) pushes further away.
-                    grabDistance_ -= dy * 2.5f;
-                    if (grabTarget_ == GrabTarget::MENU) {
-                        grabDistance_ = std::clamp(grabDistance_, 0.8f, 3.0f);
-                    } else {
-                        grabDistance_ = std::clamp(grabDistance_, 1.0f, 5.0f);
-                        state_.tvScale = std::clamp(state_.tvScale + dx * 1.5f, 0.5f, 2.5f);
+            if (grabTarget_ == GrabTarget::TV_YAW) {
+                float a0 = std::atan2(grabStartRayDir_.x, -grabStartRayDir_.z);
+                float a1 = std::atan2(state_.controllerRay.dir.x, -state_.controllerRay.dir.z);
+                state_.tvYaw = grabStartYaw_ + (a1 - a0) * 1.8f;
+                state_.hitYawHandle = true;
+            } else if (grabTarget_ == GrabTarget::TV_PITCH) {
+                float p0 = std::asin(std::clamp(grabStartRayDir_.y, -0.99f, 0.99f));
+                float p1 = std::asin(std::clamp(state_.controllerRay.dir.y, -0.99f, 0.99f));
+                state_.tvPitch = std::clamp(grabStartPitch_ - (p1 - p0) * 1.8f, -1.309f, 1.309f);
+                state_.hitPitchHandle = true;
+            } else {
+                if (controllerState_.IsTouching()) {
+                    auto tp = controllerState_.GetTouchPos();
+                    if (prevTouchValid_) {
+                        float dx = tp.x - prevTouchX_;
+                        float dy = tp.y - prevTouchY_;
+                        grabDistance_ -= dy * 2.5f;
+                        if (grabTarget_ == GrabTarget::MENU) {
+                            grabDistance_ = std::clamp(grabDistance_, 0.8f, 3.0f);
+                        } else {
+                            grabDistance_ = std::clamp(grabDistance_, 1.0f, 5.0f);
+                            state_.tvScale = std::clamp(state_.tvScale + dx * 1.5f, 0.5f, 2.5f);
+                        }
                     }
+                    prevTouchX_ = tp.x;
+                    prevTouchY_ = tp.y;
+                    prevTouchValid_ = true;
+                } else {
+                    prevTouchValid_ = false;
                 }
-                prevTouchX_ = tp.x;
-                prevTouchY_ = tp.y;
-                prevTouchValid_ = true;
-            } else {
-                prevTouchValid_ = false;
-            }
 
-            retro::Vec3 targetPos = state_.controllerRay.origin +
-                                    state_.controllerRay.dir * grabDistance_ +
-                                    grabOffset_;
-            targetPos.z = std::min(targetPos.z, -0.7f);
+                retro::Vec3 targetPos = state_.controllerRay.origin +
+                                        state_.controllerRay.dir * grabDistance_ +
+                                        grabOffset_;
+                retro::Vec3 fromHead = targetPos - headPos;
+                float distFromHead = std::sqrt(retro::dot(fromHead, fromHead));
+                if (distFromHead < 0.7f && distFromHead > 1e-4f) {
+                    targetPos = headPos + fromHead * (0.7f / distFromHead);
+                }
 
-            if (grabTarget_ == GrabTarget::MENU) {
-                state_.menuCenter = targetPos;
-                state_.hitMenu = true;
-                state_.menuHitPoint = state_.controllerRay.origin + state_.controllerRay.dir * grabDistance_;
-            } else {
-                state_.tvCenter = targetPos;
-                state_.hitTv = true;
-                state_.hitPoint = state_.controllerRay.origin + state_.controllerRay.dir * grabDistance_;
+                if (grabTarget_ == GrabTarget::MENU) {
+                    state_.menuCenter = targetPos;
+                    retro::faceTargetAngles(targetPos, headPos, state_.menuYaw, state_.menuPitch);
+                    state_.hitMenu = true;
+                    state_.menuHitPoint = state_.controllerRay.origin + state_.controllerRay.dir * grabDistance_;
+                } else {
+                    state_.tvCenter = targetPos;
+                    if (state_.faceOnDrag) {
+                        retro::faceTargetAngles(targetPos, headPos, state_.tvYaw, state_.tvPitch);
+                    }
+                    state_.hitTv = true;
+                    state_.hitPoint = state_.controllerRay.origin + state_.controllerRay.dir * grabDistance_;
+                }
             }
         } else {
             state_.grabbing = false;
             outPointerDown = clickHeld && state_.hitMenu;
+
+            // Touchpad slide scrolling while pointing at the open menu.
+            if (state_.hitMenu && !clickHeld && controllerState_.IsTouching()) {
+                auto tp = controllerState_.GetTouchPos();
+                if (prevScrollValid_) {
+                    float dy = tp.y - prevScrollY_;
+                    // Daydream touch.y: 0=top, 1=bottom. Swipe up (dy < 0) scrolls down (negative wheel? ImGui positive wheel = scroll up).
+                    outScrollDeltaY = dy * 14.0f;
+                }
+                prevScrollY_ = tp.y;
+                prevScrollValid_ = true;
+            } else {
+                prevScrollValid_ = false;
+            }
         }
     }
 
@@ -531,9 +684,14 @@ private:
     GrabTarget grabTarget_ = GrabTarget::NONE;
     float grabDistance_ = 2.0f;
     retro::Vec3 grabOffset_{0.0f, 0.0f, 0.0f};
+    float grabStartYaw_ = 0.0f;
+    float grabStartPitch_ = 0.0f;
+    retro::Vec3 grabStartRayDir_{0.0f, 0.0f, -1.0f};
     bool prevTouchValid_ = false;
     float prevTouchX_ = 0.0f;
     float prevTouchY_ = 0.0f;
+    bool prevScrollValid_ = false;
+    float prevScrollY_ = 0.0f;
 
     std::vector<uint8_t> frameUploadBuf_;
     int frameW_ = 0;
