@@ -1,6 +1,6 @@
 # retro-daydream
 
-Standalone VR retro gaming & virtual environment frontend for the **Lenovo Mirage Solo** (Google Daydream). Built with native C/C++, OpenGL ES 3.0, and the Google VR NDK (`gvr-android-sdk`) with `libretro` virtual CRT emulation, 3DoF raycast lightgun support, and swappable environments.
+Standalone VR retro gaming & virtual environment frontend for the **Lenovo Mirage Solo** (Google Daydream). Built with native C/C++, OpenGL ES 3.0, and the Google VR NDK (`gvr-android-sdk`) with `libretro` virtual CRT emulation, 3DoF raycast lightgun support, and swappable environments. The engine (`core/`) is modular and platform-agnostic, so it can be ported to other headsets (e.g., OpenXR / Quest / desktop) with a thin platform adapter.
 
 > **No bootloader unlock or root required.** Runs on stock Android 8.0 Daydream OS via `adb install`.
 >
