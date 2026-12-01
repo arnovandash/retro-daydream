@@ -3,6 +3,8 @@
 Standalone VR retro gaming & virtual environment frontend for the **Lenovo Mirage Solo** (Google Daydream). Built with native C/C++, OpenGL ES 3.0, and the Google VR NDK (`gvr-android-sdk`) with `libretro` virtual CRT emulation, 3DoF raycast lightgun support, and swappable environments.
 
 > **No bootloader unlock or root required.** Runs on stock Android 8.0 Daydream OS via `adb install`.
+>
+> **Disclaimer:** This project is vibe coded for personal use. No support is provided, and things are almost guaranteed to break — use at your own risk.
 
 ## Screenshots
 
@@ -135,3 +137,10 @@ retro-daydream/
 - [x] **M4 (Audio):** 6DoF TV-anchored binaural spatial audio in `OpenSlAudio` (ITD/ILD, head shadow, inverse-distance rolloff, and TVCorner-style early reflections + damped stereo tail; toggleable in **Display & Room**).
 - [ ] **M4 (Environments):** Swappable `.glb` + `scene.json` environments (`cgltf`).
 - [ ] **TODO:** Sort out lightgun game controls (e.g., Sega CD *Mad Dog McCree* / Justifier & Menacer start/trigger/menu-select buttons — Player 1 crosshair tracks the laser properly, but buttons aren't starting the game yet).
+
+## License
+
+Copyright © 2026 Arno van Wyk. Licensed under the **GNU General Public License v3.0** — see [LICENSE](LICENSE) for the full text.
+
+- **Google VR SDK Linking Exception:** As an additional permission under GPL v3 §7, you are permitted to link this work with the Google VR NDK (`libgvr.so`) library and distribute the resulting Android APK.
+- **Third-Party Components:** SDKs and `libretro` cores fetched by `scripts/` (Dear ImGui, Google VR SDK, `libretro` headers, and cores such as `snes9x`, `genesis_plus_gx`, `fceumm`, and `pcsx_rearmed`) are not included in this repository and retain their own respective licenses (note that some cores such as `snes9x` and `genesis_plus_gx` carry non-commercial restrictions).
